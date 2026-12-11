@@ -21,6 +21,7 @@ local ICON_UNKNOWN = "Interface\\Icons\\INV_Misc_QuestionMark"
 local CS = C_EquipmentSet
 local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
 local getSetInfoInBag = C_Container and C_Container.GetContainerItemEquipmentSetInfo
+local getItemIDInBag = C_Container and C_Container.GetContainerItemID
 
 ---------------------------------------------------------------------
 -- Datos de los conjuntos
@@ -28,9 +29,15 @@ local getSetInfoInBag = C_Container and C_Container.GetContainerItemEquipmentSet
 local sets = {}       -- setID -> { name, icon }
 local nameToID = {}   -- nombre -> setID
 local byLoc = {}      -- "b:bolsa:hueco" / "e:ranura" -> { setID, ... }
+local bankByItem = {} -- itemID -> { setID, ... } (piezas en el banco, respaldo por ID de objeto)
 local cache = {}      -- resultado combinado por clave (se vacía en cada Rebuild)
 local touched = setmetatable({}, { __mode = "k" })  -- botones a los que hemos puesto icono
-local dbg = { decoder = "ninguno", located = 0, bagMarked = 0, err = nil }
+local dbg = { decoder = "ninguno", located = 0, bagMarked = 0, bankMarked = 0, err = nil }
+
+local function IsBankBag(bag)
+    if bag == -1 or bag == -3 then return true end  -- banco principal y de componentes (clásico)
+    return bag > (NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4)  -- pestañas / bolsas del banco
+end
 
 local function AddUnique(list, id)
     for _, v in ipairs(list) do
@@ -54,7 +61,7 @@ local function Decode(loc)
         local d = EquipmentManager_GetLocationData(loc)
         if type(d) ~= "table" then return end
         if d.isBags then return "b", d.bag, d.slot end
-        if d.isBank then return "bank" end  -- lo cubre GetContainerItemEquipmentSetInfo
+        if d.isBank then return "bank" end  -- lo cubre el respaldo por ID de objeto
         if d.isPlayer and d.slot then return "e", nil, d.slot end
         return
     end
@@ -77,7 +84,7 @@ local function SetItemEquipped(setID, invSlot)
 end
 
 local function Rebuild()
-    wipe(sets); wipe(nameToID); wipe(byLoc); wipe(cache)
+    wipe(sets); wipe(nameToID); wipe(byLoc); wipe(bankByItem); wipe(cache)
     dbg.located = 0
     if not (CS and CS.GetEquipmentSetIDs and CS.GetEquipmentSetInfo) then return end
 
@@ -90,23 +97,44 @@ local function Rebuild()
         if name then
             sets[id] = { name = name, icon = icon or ICON_UNKNOWN }
             nameToID[name] = id
+            local ids = CS.GetItemIDs and CS.GetItemIDs(id)
+            local function AddBankItem(invSlot)
+                local itemID = ids and ids[invSlot]
+                if type(itemID) == "number" and itemID > 1 then
+                    local l = bankByItem[itemID]
+                    if not l then l = {}; bankByItem[itemID] = l end
+                    AddUnique(l, id)
+                end
+            end
             local locs = canDecode and CS.GetItemLocations and CS.GetItemLocations(id)
             if locs then
                 for invSlot, loc in pairs(locs) do
                     local kind, bag, slot = Decode(loc)
                     if kind == "b" and bag and slot then
                         AddLoc("b:" .. bag .. ":" .. slot, id)
+                        -- Con las pestañas del banco el número de bolsa puede no cuadrar
+                        if IsBankBag(bag) then AddBankItem(invSlot) end
                     elseif kind == "e" then
                         AddLoc("e:" .. slot, id)
-                    elseif kind == nil and type(invSlot) == "number" and SetItemEquipped(id, invSlot) then
+                    elseif kind == "bank" then
+                        AddBankItem(invSlot)
+                    elseif kind == nil and type(invSlot) == "number" then
                         -- Posición ilegible: respaldo por ID de objeto
-                        AddLoc("e:" .. invSlot, id)
+                        if SetItemEquipped(id, invSlot) then
+                            AddLoc("e:" .. invSlot, id)
+                        elseif type(loc) == "number" and loc > 1 then
+                            AddBankItem(invSlot)
+                        end
                     end
                 end
-            elseif CS.GetItemIDs then
-                -- Sin traductor de posiciones: comparar lo equipado por ID de objeto
+            elseif ids then
+                -- Sin traductor de posiciones: comparar por ID de objeto
                 for invSlot = 1, 19 do
-                    if SetItemEquipped(id, invSlot) then AddLoc("e:" .. invSlot, id) end
+                    if SetItemEquipped(id, invSlot) then
+                        AddLoc("e:" .. invSlot, id)
+                    else
+                        AddBankItem(invSlot)
+                    end
                 end
             end
         end
@@ -130,6 +158,14 @@ local function SetsForBag(bag, slot)
                 local id = nameToID[name:match("^%s*(.-)%s*$")]
                 if id then AddUnique(list, id) end
             end
+        end
+    end
+    -- Banco: respaldo por ID de objeto
+    if #list == 0 and IsBankBag(bag) and getItemIDInBag then
+        local ok, itemID = pcall(getItemIDInBag, bag, slot)
+        local l = ok and itemID and bankByItem[itemID]
+        if l then
+            for _, id in ipairs(l) do AddUnique(list, id) end
         end
     end
     if #list == 0 then list = false end
@@ -186,11 +222,6 @@ end
 ---------------------------------------------------------------------
 -- Bolsas y banco normales
 ---------------------------------------------------------------------
-local function IsBankBag(bag)
-    if bag == -1 or bag == -3 then return true end  -- banco principal y de componentes
-    return bag > (NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4)
-end
-
 local function BagIDOf(btn)
     if btn.GetBankTabID then return btn:GetBankTabID() end
     if btn.GetBagID then return btn:GetBagID() end
@@ -208,13 +239,17 @@ local function MarkBagButton(btn, bag, slot)
     local list = getLink(bag, slot) and SetsForBag(bag, slot) or nil
     local show = IsBankBag(bag) and DB().bank or (not IsBankBag(bag) and DB().bags)
     MarkButton(btn, list, show)
-    if list then dbg.bagMarked = dbg.bagMarked + 1 end
+    if list then
+        if IsBankBag(bag) then dbg.bankMarked = dbg.bankMarked + 1 else dbg.bagMarked = dbg.bagMarked + 1 end
+    end
 end
 
 local function ScanFrameItems(frame)
     if frame.EnumerateValidItems then
-        for _, btn in frame:EnumerateValidItems() do
-            MarkBagButton(btn, BagIDOf(btn), SlotOf(btn))
+        -- Las bolsas devuelven (índice, botón); el banco por pestañas (botón, true)
+        for a, b in frame:EnumerateValidItems() do
+            local btn = type(a) == "table" and a or b
+            if type(btn) == "table" then MarkBagButton(btn, BagIDOf(btn), SlotOf(btn)) end
         end
     else
         local name = frame:GetName()
@@ -227,7 +262,7 @@ local function ScanFrameItems(frame)
 end
 
 local function UpdateBags()
-    dbg.bagMarked = 0
+    dbg.bagMarked, dbg.bankMarked = 0, 0
     for i = 1, (NUM_CONTAINER_FRAMES or 13) do
         local frame = _G["ContainerFrame" .. i]
         if frame and frame:IsShown() then ScanFrameItems(frame) end
@@ -243,7 +278,7 @@ local function UpdateBags()
         end
     end
     -- Banco por pestañas (clientes recientes)
-    local panel = _G.BankPanel
+    local panel = _G.BankPanel or (BankFrame and BankFrame.BankPanel)
     if panel and panel:IsShown() and panel.EnumerateValidItems then
         ScanFrameItems(panel)
     end
@@ -430,7 +465,14 @@ f:SetScript("OnEvent", function(self, event)
         end)
     end
     if PaperDollFrame then PaperDollFrame:HookScript("OnShow", ScheduleUpdate) end
-    if _G.BankPanel then _G.BankPanel:HookScript("OnShow", ScheduleUpdate) end
+    local bankPanel = _G.BankPanel or (BankFrame and BankFrame.BankPanel)
+    if bankPanel then
+        bankPanel:HookScript("OnShow", ScheduleUpdate)
+        -- Al cambiar de pestaña se reciclan los botones
+        for _, m in ipairs({ "SetBankType", "SelectTab", "RefreshBankPanel", "GenerateItemSlotsForSelectedTab" }) do
+            if type(bankPanel[m]) == "function" then hooksecurefunc(bankPanel, m, ScheduleUpdate) end
+        end
+    end
 
     -- Red de seguridad: repaso periódico mientras haya bolsas abiertas
     local elapsedSum = 0
@@ -515,8 +557,10 @@ SlashCmdList.KOVSUITEES = function(msg)
             n = n + 1
             print(("%s conjunto %d: |T%s:0|t %s"):format(PREFIX, id, tostring(s.icon), s.name))
         end
-        print(("%s conjuntos=%d · posiciones=%d · método=%s · piezas marcadas en bolsas=%d"):format(
-            PREFIX, n, dbg.located, dbg.decoder, dbg.bagMarked))
+        local nBank = 0
+        for _ in pairs(bankByItem) do nBank = nBank + 1 end
+        print(("%s conjuntos=%d · posiciones=%d · método=%s · marcadas en bolsas=%d · en banco=%d · piezas del banco por ID=%d"):format(
+            PREFIX, n, dbg.located, dbg.decoder, dbg.bagMarked, dbg.bankMarked, nBank))
         print(("%s C_Container.GetContainerItemEquipmentSetInfo: %s · Baganator: %s"):format(
             PREFIX, OnOff(getSetInfoInBag), OnOff(Baganator and Baganator.API)))
         if dbg.err then print("|cffff4040KES|r error: " .. dbg.err) end
