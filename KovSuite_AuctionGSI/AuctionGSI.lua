@@ -57,11 +57,17 @@ local function Compute(link)
     return false
 end
 
+-- Solo se calcula con la casa de subastas abierta: cerrada, no se encola nada
+local function AHOpen()
+    local ahf = _G.AuctionHouseFrame
+    return ahf and ahf:IsShown() or false
+end
+
 -- devuelve la valoración, false si no es comparable, nil si está pendiente
 local function Rate(link)
     local c = cache[link]
     if c ~= nil then return c end
-    if not queued[link] then
+    if not queued[link] and AHOpen() then
         queued[link] = true
         queue[#queue + 1] = link
         worker:Show()
@@ -447,6 +453,9 @@ local function ClearCache()
     wipe(cache); wipe(queue); wipe(queued); wipe(attempts)
     rateWeights = nil
     statsDirty = true
+    worker:Hide()
+    -- con la AH cerrada basta con vaciar: se recalculará al volver a abrirla
+    if not AHOpen() then return end
     if sortActive then SortResults() end
     RefreshCells()
     UpdateProgress()
@@ -644,6 +653,11 @@ local function Install()
     if GSI_ItemOverlay and GSI_ItemOverlay.ClearCache then
         hooksecurefunc(GSI_ItemOverlay, "ClearCache", ClearCache)
     end
+    -- al cerrar la AH se detiene todo cálculo pendiente
+    _G.AuctionHouseFrame:HookScript("OnHide", function()
+        wipe(queue); wipe(queued); wipe(attempts)
+        worker:Hide()
+    end)
 end
 
 local ev = CreateFrame("Frame")
