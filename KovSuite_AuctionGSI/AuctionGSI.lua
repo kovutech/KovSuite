@@ -10,7 +10,12 @@
 -- ============================================================
 
 -- Configuración guardada a través de KovSuite_Core (KovSuiteDB.modules.AuctionGSI)
-local DEFAULTS = { percent = false }
+local DEFAULTS = {
+    percent = false,
+    autoLoad = true,
+    -- última ordenación propia elegida (se recupera al abrir la AH y en cada búsqueda)
+    sortActive = false, sortKind = "gsi", sortDesc = true,
+}
 local Module = KovSuite:RegisterModule("AuctionGSI", DEFAULTS)
 local function DB() return Module.db or DEFAULTS end
 
@@ -33,8 +38,8 @@ local function RateWeights()
     if rateWeights == nil then
         rateWeights = false
         if GSI_UI and GSI_UI.GetWornSetWeights then
-            local ok, spec, mode = pcall(GSI_UI.GetWornSetWeights, GSI_UI)
-            if ok and spec then rateWeights = { spec = spec, mode = mode } end
+            local ok, spec, mode, setName = pcall(GSI_UI.GetWornSetWeights, GSI_UI)
+            if ok and spec then rateWeights = { spec = spec, mode = mode, name = setName } end
         end
     end
     return rateWeights
@@ -197,6 +202,19 @@ local myRatioCol, myRatioHeader   -- columna y cabecera Ratio de la última maqu
 local sortActive, sortKind, sortDesc = false, "gsi", true -- sortKind: "gsi" | "ratio"
 local lastResort = 0
 
+local function SaveSort()
+    local db = Module.db
+    if not db then return end
+    db.sortActive, db.sortKind, db.sortDesc = sortActive, sortKind, sortDesc
+end
+
+local function LoadSort()
+    local db = DB()
+    sortActive = db.sortActive and true or false
+    sortKind = (db.sortKind == "ratio") and "ratio" or "gsi"
+    sortDesc = db.sortDesc ~= false
+end
+
 local function SetArrow(h, on)
     if not (h and h.Arrow) then return end
     if on then
@@ -256,7 +274,167 @@ local function SortResults()
     if itemList and itemList.DirtyScrollFrame then itemList:DirtyScrollFrame() end
 end
 
+-- ------------------------------------------------------------
+-- Barra de progreso del cálculo (con contador "hechos/total" debajo)
+-- ------------------------------------------------------------
+local panel, progress
+
+-- ¿El servidor ya ha enviado todos los resultados de la búsqueda?
+local function HasFullResults()
+    if C_AuctionHouse and C_AuctionHouse.HasFullBrowseResults then
+        local ok, full = pcall(C_AuctionHouse.HasFullBrowseResults)
+        if ok then return full end
+    end
+    return true -- sin API: no hay forma de pedir más
+end
+
+-- Ventana pequeña a la derecha de la casa de subastas
+local function CreateProgress()
+    local ahf = _G.AuctionHouseFrame
+    if panel or not (ahf and browse) then return end
+
+    local ok, p = pcall(CreateFrame, "Frame", "KovSuiteAGPanel", ahf, "BackdropTemplate")
+    if not ok then p = CreateFrame("Frame", "KovSuiteAGPanel", ahf) end
+    p:SetSize(190, 82)
+    p:SetPoint("TOPLEFT", ahf, "TOPRIGHT", 4, -30)
+    p:SetFrameStrata(ahf:GetFrameStrata())
+    if p.SetBackdrop then
+        p:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 14,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        p:SetBackdropColor(0, 0, 0, 0.85)
+    else
+        local bg = p:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0, 0, 0, 0.85)
+    end
+
+    p.Title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    p.Title:SetPoint("TOP", 0, -8)
+    p.Title:SetText("Cálculo GSI")
+
+    -- Conjunto con el que compara GSI
+    p.SetName = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.SetName:SetPoint("TOP", p.Title, "BOTTOM", 0, -3)
+    p.SetName:SetWidth(176)
+    p.SetName:SetWordWrap(false)
+
+    local bar = CreateFrame("StatusBar", nil, p)
+    bar:SetSize(166, 10)
+    bar:SetPoint("TOP", p.SetName, "BOTTOM", 0, -6)
+    bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(0)
+    local bbg = bar:CreateTexture(nil, "BACKGROUND")
+    bbg:SetPoint("TOPLEFT", -1, 1)
+    bbg:SetPoint("BOTTOMRIGHT", 1, -1)
+    bbg:SetColorTexture(0.15, 0.15, 0.15, 1)
+
+    bar.Count = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.Count:SetPoint("TOP", bar, "BOTTOM", 0, -4)
+
+    p:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Cálculo GSI")
+        GameTooltip:AddLine("Resultados con su valor GSI ya calculado / resultados cargados.", 1, 1, 1, true)
+        GameTooltip:AddLine("Verde: todos los resultados cargados del servidor y calculados.", 1, 0.82, 0, true)
+        GameTooltip:Show()
+    end)
+    p:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    -- Solo en la pestaña Comprar
+    browse:HookScript("OnShow", function() p:Show() end)
+    browse:HookScript("OnHide", function() p:Hide() end)
+    if not browse:IsShown() then p:Hide() end
+
+    panel, progress = p, bar
+end
+
+-- Texto con el conjunto del gestor de equipo que usa GSI para comparar (con su icono)
+-- GSI compara siempre con lo que llevas puesto; esto le pone nombre.
+-- Prioridad: el conjunto que da GSI > uno puesto entero > el que tenga más piezas puestas.
+-- Se lee en vivo (sin caché) para no quedarse con un valor de antes de que el juego cargue los conjuntos.
+local function ComparedSet()
+    local CE = C_EquipmentSet
+    if not (CE and CE.GetEquipmentSetIDs and CE.GetEquipmentSetInfo) then return end
+    local gsiName
+    if GSI_UI and GSI_UI.GetWornSetWeights then
+        local ok, _, _, n = pcall(GSI_UI.GetWornSetWeights, GSI_UI)
+        if ok then gsiName = n end
+    end
+    local okIds, ids = pcall(CE.GetEquipmentSetIDs)
+    if not okIds or type(ids) ~= "table" then return end
+    local full, best, bestRatio
+    for _, id in ipairs(ids) do
+        local ok, name, icon, _, isEquipped, numItems, numEquipped = pcall(CE.GetEquipmentSetInfo, id)
+        if ok and name then
+            if gsiName and name == gsiName then return name, icon, false end
+            if isEquipped and not full then full = { name, icon } end
+            if type(numItems) == "number" and numItems > 0 and type(numEquipped) == "number" and numEquipped > 0 then
+                local r = numEquipped / numItems
+                if not bestRatio or r > bestRatio then best, bestRatio = { name, icon }, r end
+            end
+        end
+    end
+    if full then return full[1], full[2], false end
+    if best then return best[1], best[2], true end
+end
+
+local function ComparedSetText()
+    local name, icon, partial = ComparedSet()
+    if not name then return "|cffaaaaaaEquipo actual (sin conjunto)|r" end
+    local text = icon and ("|T%s:0|t %s"):format(tostring(icon), name) or name
+    if partial then text = text .. " |cffaaaaaa(parcial)|r" end
+    return text
+end
+
+local function UpdateProgress()
+    if not progress then return end
+    panel.SetName:SetText(ComparedSetText())
+    local res = browse and browse.browseResults
+    local total, done = 0, 0
+    if res then
+        for _, r in ipairs(res) do
+            local link = ItemLinkFor(r)
+            if link then
+                total = total + 1
+                if cache[link] ~= nil then done = done + 1 end
+            end
+        end
+    end
+    local full = HasFullResults()
+    progress:SetMinMaxValues(0, math.max(total, 1))
+    progress:SetValue(done)
+    if total > 0 and done >= total and full then
+        progress:SetStatusBarColor(0.15, 0.85, 0.15)
+    else
+        progress:SetStatusBarColor(1, 0.82, 0)
+    end
+    local text = done .. "/" .. total
+    if not full then text = text .. "  |cffaaaaaa(cargando del servidor…)|r" end
+    progress.Count:SetText(text)
+end
+
+-- Pide al servidor el siguiente bloque de resultados hasta tenerlos todos
+local requestPending = false
+local function RequestMoreIfNeeded()
+    if requestPending or not DB().autoLoad then return end
+    if not (C_AuctionHouse and C_AuctionHouse.RequestMoreBrowseResults) then return end
+    if not (browse and browse:IsVisible()) or HasFullResults() then return end
+    requestPending = true
+    C_Timer.After(0.2, function()
+        requestPending = false
+        if browse and browse:IsVisible() and not HasFullResults() then
+            pcall(C_AuctionHouse.RequestMoreBrowseResults)
+        end
+    end)
+end
+
 OnRatingsChanged = function(queueEmpty)
+    UpdateProgress()
     statsDirty = true
     if sortActive then
         local now = GetTime and GetTime() or 0
@@ -271,10 +449,12 @@ local function ClearCache()
     statsDirty = true
     if sortActive then SortResults() end
     RefreshCells()
+    UpdateProgress()
 end
 
 local function TurnSortOff()
     sortActive = false
+    SaveSort()
     UpdateArrow()
     -- volver al orden que dio el servidor
     if browse and C_AuctionHouse and C_AuctionHouse.GetBrowseResults and C_AuctionHouse.HasSearchResults ~= false then
@@ -294,6 +474,7 @@ local function OnHeaderClick(kind)
     else
         sortActive, sortKind, sortDesc = true, kind, true
     end
+    SaveSort()
     UpdateArrow()
     SortResults()
 end
@@ -437,6 +618,8 @@ local function Install()
     if not (il and il.SetTableBuilderLayout) then return end
     installed = true
     browse, itemList = bf, il
+    LoadSort()
+    pcall(CreateProgress)
 
     -- toda maquetación futura de la tabla incluirá la columna
     local origSet = il.SetTableBuilderLayout
@@ -451,10 +634,12 @@ local function Install()
         ComputeStats() -- encola el calculo de todos los resultados cargados
         if sortActive then SortResults() end
         RefreshCells()
+        UpdateProgress()
+        RequestMoreIfNeeded()
     end)
     -- si el jugador usa una cabecera de la AH, manda el orden del servidor
     hooksecurefunc(bf, "SetSortOrder", function()
-        if sortActive then sortActive = false; UpdateArrow() end
+        if sortActive then sortActive = false; SaveSort(); UpdateArrow() end
     end)
     if GSI_ItemOverlay and GSI_ItemOverlay.ClearCache then
         hooksecurefunc(GSI_ItemOverlay, "ClearCache", ClearCache)
@@ -472,6 +657,7 @@ ev:SetScript("OnEvent", function(_, event)
         if installed then ClearCache() end
     else
         Install()
+        if installed then pcall(UpdateProgress) end
     end
 end)
 
@@ -485,6 +671,12 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         db.percent = not db.percent
         Print("Mostrar como " .. (db.percent and "porcentaje" or "diferencia numérica"))
         RefreshCells()
+    elseif msg == "cargar" or msg == "autoload" then
+        local db = Module.db
+        if not db then Print("aún no se ha cargado la configuración") return end
+        db.autoLoad = not db.autoLoad
+        Print("Cargar todos los resultados sin hacer scroll: " .. (db.autoLoad and "sí" or "no"))
+        RequestMoreIfNeeded()
     elseif msg == "debug" then
         Install()
         Print("Instalado: " .. tostring(installed))
@@ -496,8 +688,24 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         Print("Columna Ratio creada: " .. tostring(myRatioCol ~= nil))
         Print("Resultados cargados: " .. tostring(browse and browse.browseResults and #browse.browseResults or "n/d"))
         Print("Cálculos en cola: " .. #queue)
+        Print("Todos los resultados recibidos del servidor: " .. tostring(HasFullResults()))
+        if GSI_UI and GSI_UI.GetWornSetWeights then
+            local ok, spec, mode, n = pcall(GSI_UI.GetWornSetWeights, GSI_UI)
+            Print(("GSI GetWornSetWeights: ok=%s spec=%s modo=%s conjunto=%s"):format(
+                tostring(ok), tostring(spec), tostring(mode), tostring(n)))
+        end
+        local CE = C_EquipmentSet
+        if CE and CE.GetEquipmentSetIDs then
+            for _, id in ipairs(CE.GetEquipmentSetIDs() or {}) do
+                local name, _, _, isEquipped, numItems, numEquipped = CE.GetEquipmentSetInfo(id)
+                Print(("Conjunto %s: puesto=%s piezas=%s/%s"):format(
+                    tostring(name), tostring(isEquipped), tostring(numEquipped), tostring(numItems)))
+            end
+        end
+        Print("RequestMoreBrowseResults disponible: " .. tostring(C_AuctionHouse and C_AuctionHouse.RequestMoreBrowseResults ~= nil))
     else
         Print("/kag porcentaje - alterna diferencia numérica / porcentaje")
+        Print("/kag cargar     - cargar todos los resultados sin hacer scroll (sí/no)")
         Print("/kag debug      - estado del módulo (úsalo con la AH abierta)")
     end
 end
