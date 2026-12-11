@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: KovSuite |cff33ff99Quest Highlight|r
+## Notes: Resalta en las bolsas (Baganator y bolsas normales) los items necesarios para completar misiones.
+## Author: Kovutech
+## Version: @project-version@
+## Dependencies: KovSuite_Core
+## OptionalDeps: Baganator
+## SavedVariables: KovQuestItemsDB
+## Category: KovSuite
+
+QuestHighlight.lua

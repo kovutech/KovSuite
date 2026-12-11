@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: KovSuite |cff33ff99Quest Plates|r
+## Notes: Muestra un icono de misión sobre las placas de nombre de las unidades relacionadas con tus misiones activas. /kqp
+## Author: Kovutech
+## Version: @project-version@
+## Dependencies: KovSuite_Core
+## Category: KovSuite
+
+QuestPlates.lua

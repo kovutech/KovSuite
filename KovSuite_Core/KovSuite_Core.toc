@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: KovSuite |cff33ff99Core|r
+## Notes: Núcleo compartido de KovSuite: configuración y utilidades comunes.
+## Author: Kovutech
+## Version: @project-version@
+## SavedVariables: KovSuiteDB
+## Category: KovSuite
+
+Core.lua

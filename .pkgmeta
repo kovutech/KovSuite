@@ -1,0 +1,18 @@
+# Configuración de BigWigs Packager
+# Genera un único zip con cada módulo como carpeta de addon independiente.
+package-as: KovSuite
+
+move-folders:
+  KovSuite/KovSuite_Core: KovSuite_Core
+  KovSuite/KovSuite_QuestHighlight: KovSuite_QuestHighlight
+  KovSuite/KovSuite_QuestPlates: KovSuite_QuestPlates
+  KovSuite/KovSuite_AuctionGSI: KovSuite_AuctionGSI
+
+ignore:
+  - tools
+  - README.md
+  - CHANGELOG.md
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown

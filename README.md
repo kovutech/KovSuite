@@ -1,0 +1,56 @@
+# KovSuite
+
+Conjunto de addons de calidad de vida (QoL) para **World of Warcraft: Forever**.
+
+Cada módulo es un addon independiente (`KovSuite_*`) que se puede activar o
+desactivar por separado en la lista de addons del juego. Todos dependen de
+`KovSuite_Core`.
+
+## Módulos
+
+| Módulo | Descripción |
+|---|---|
+| KovSuite_Core | Núcleo compartido: configuración guardada, registro de módulos, comando `/kov` |
+| KovSuite_QuestHighlight | Resalta en las bolsas los objetos de misión (pendiente / completo). Comandos `/kqh`, `/kqi`. Compatible con Baganator |
+| KovSuite_QuestPlates | Icono de misión sobre las placas de nombre de las unidades relacionadas con tus misiones activas. Comando `/kqp` |
+| KovSuite_AuctionGSI | Columnas "GSI" (mejora frente a lo equipado) y "Ratio" (GSI por oro) ordenables en la casa de subastas. **Requiere GearSetImprover.** Comando `/kag` |
+
+## Desarrollo
+
+Enlaza el repositorio con el juego (una sola vez):
+
+```powershell
+.\tools\link-addons.ps1
+```
+
+Por defecto usa `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns`;
+si el juego está en otra ruta, pásala con `-AddOnsPath`.
+
+Después, cualquier cambio en `.lua`/`.xml` se ve en el juego con `/reload`.
+Si cambias un `.toc` o añades un módulo, vuelve a ejecutar el script y sal al
+menú de personajes y vuelve a entrar.
+
+Depuración: BugSack (`/bugsack`), `/dump <expr>`, `/fstack`, `/etrace`, `/kov`.
+
+### Crear un módulo nuevo
+
+1. Carpeta `KovSuite_Nombre/` con `KovSuite_Nombre.toc` (incluye `## Dependencies: KovSuite_Core`) y su `.lua`.
+2. En el `.lua`: `local M = KovSuite:RegisterModule("Nombre", { enabled = true })`.
+3. Añadir la carpeta a `move-folders` en `.pkgmeta`.
+
+## Publicar una versión
+
+```bash
+git tag v1.0.0
+git push --tags
+```
+
+La GitHub Action genera el zip y crea la release. Las subidas a CurseForge y
+Wago se activan solas cuando existan sus secretos (ver abajo).
+
+## Publicación futura (pendiente)
+
+- **CurseForge:** crear proyecto, añadir `## X-Curse-Project-ID: <id>` al `.toc` de Core y el secreto `CF_API_KEY`.
+- **Wago:** `## X-Wago-ID: <id>` y secreto `WAGO_API_TOKEN`.
+- **WowUp:** lee de CurseForge/Wago; desde GitHub requiere repo público.
+- **Licencia:** por decidir antes de hacerlo público.

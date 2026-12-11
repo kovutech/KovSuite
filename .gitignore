@@ -1,0 +1,9 @@
+# Salida del empaquetador
+.release/
+*.zip
+
+# Editor / sistema
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

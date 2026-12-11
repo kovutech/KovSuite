@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: KovSuite |cff33ff99Auction GSI|r
+## Notes: Añade a la casa de subastas (pestaña Comprar) una columna ordenable con la mejora de GearSetImprover frente a lo que llevas equipado y una columna Ratio ordenable (GSI por cada oro). Requiere GearSetImprover. /kag
+## Author: Kovutech
+## Version: @project-version@
+## Dependencies: KovSuite_Core, GearSetImprover
+## Category: KovSuite
+
+AuctionGSI.lua
