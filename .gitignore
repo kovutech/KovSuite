@@ -7,3 +7,6 @@
 .idea/
 Thumbs.db
 .DS_Store
+
+# Capturas de pantalla
+Captura de pantalla*.png
