@@ -14,6 +14,7 @@ desactivar por separado en la lista de addons del juego. Todos dependen de
 | KovSuite_QuestHighlight | Resalta en las bolsas los objetos de misión (pendiente / completo). Comandos `/kqh`, `/kqi`. Compatible con Baganator |
 | KovSuite_QuestPlates | Icono de misión sobre las placas de nombre de las unidades relacionadas con tus misiones activas. Comando `/kqp` |
 | KovSuite_AuctionGSI | Columnas "GSI" (mejora frente a lo equipado) y "Ratio" (GSI por oro) ordenables en la casa de subastas. **Requiere GearSetImprover.** Comando `/kag` |
+| KovSuite_EquipSets | Icono del conjunto del gestor de equipo en la esquina inferior derecha de las piezas que pertenecen a uno (bolsas, banco, Baganator, ventana de personaje y tooltip). Comando `/kes` |
 
 ## Desarrollo
 
