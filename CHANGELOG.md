@@ -8,6 +8,7 @@
 - Nuevo módulo KovSuite_EquipSets: icono del conjunto del gestor de equipo en las piezas que pertenecen a uno.
 - KovSuite_EquipSets: ahora marca también las piezas guardadas en el banco por pestañas (respaldo por ID de objeto).
 - KovSuite_AuctionGSI: deja de gastar CPU con la casa de subastas cerrada (antes recalculaba todos los resultados de la última búsqueda al cambiar de equipo o al limpiar GSI su caché).
+- KovSuite_AuctionGSI: solo calcula al pulsar el nuevo botón "Comparar" de la ventana de la derecha, y únicamente para la búsqueda actual. Cada búsqueda nueva, también las que lanza Auctionator al escanear, lo vuelve a apagar. La carga de todos los resultados sin scroll (`/kag cargar`) solo se hace al comparar.
 - KovSuite_QuestPlates: el icono va a la derecha de la barra de vida y muestra el progreso del objetivo ("4/6"). Espada si hay que matar la unidad, saco si hay que conseguir un objeto, y el icono de misión para el resto de objetivos.
 - KovSuite_QuestPlates: panel de configuración (`/kqp config` o Opciones → AddOns) con una placa de ejemplo. La marca se coloca arrastrándola: se pega a los lados de la barra, o queda libre si mantienes Mayús. Tiene deslizadores de tamaño y de desplazamiento X/Y, y las placas reales se actualizan en directo.
 - KovSuite_QuestPlates: si una unidad cuenta para varios objetivos (matarla y saquear algo que suelta), se muestran todos en fila (⚔ 2/8, saco 5/25). Reconoce los títulos de misión del tooltip aunque lleven delante el nivel ("[40]") o un icono.

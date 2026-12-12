@@ -7,6 +7,9 @@
 -- v0.4: columna "Ratio" = GSI / precio en oro (puntos de GSI por cada oro; mayor es
 -- mejor), ordenable, con degradado de color rojo (peor) -> verde (mejor) segun la
 -- posicion del valor entre todos los resultados cargados.
+-- Solo calcula al pulsar "Comparar" en la ventana de la derecha, y solo para la
+-- búsqueda actual: cada búsqueda nueva (también las de Auctionator al escanear)
+-- lo vuelve a apagar, así que no se gasta CPU mientras se escanea.
 -- ============================================================
 
 -- Configuración guardada a través de KovSuite_Core (KovSuiteDB.modules.AuctionGSI)
@@ -63,11 +66,14 @@ local function AHOpen()
     return ahf and ahf:IsShown() or false
 end
 
+-- true tras pulsar "Comparar"; una búsqueda nueva o cerrar la AH lo apagan
+local comparing = false
+
 -- devuelve la valoración, false si no es comparable, nil si está pendiente
 local function Rate(link)
     local c = cache[link]
     if c ~= nil then return c end
-    if not queued[link] and AHOpen() then
+    if not queued[link] and comparing and AHOpen() then
         queued[link] = true
         queue[#queue + 1] = link
         worker:Show()
@@ -250,6 +256,7 @@ local function RefreshCells()
 end
 
 local function SortResults()
+    if not comparing then return end -- sin valores no hay nada que ordenar
     local res = browse and browse.browseResults
     if not res or #res < 2 then return end
     local key, pos = {}, {}
@@ -284,6 +291,7 @@ end
 -- Barra de progreso del cálculo (con contador "hechos/total" debajo)
 -- ------------------------------------------------------------
 local panel, progress
+local StartCompare -- definida más abajo
 
 -- ¿El servidor ya ha enviado todos los resultados de la búsqueda?
 local function HasFullResults()
@@ -301,7 +309,7 @@ local function CreateProgress()
 
     local ok, p = pcall(CreateFrame, "Frame", "KovSuiteAGPanel", ahf, "BackdropTemplate")
     if not ok then p = CreateFrame("Frame", "KovSuiteAGPanel", ahf) end
-    p:SetSize(190, 82)
+    p:SetSize(190, 110)
     p:SetPoint("TOPLEFT", ahf, "TOPRIGHT", 4, -30)
     p:SetFrameStrata(ahf:GetFrameStrata())
     if p.SetBackdrop then
@@ -342,9 +350,25 @@ local function CreateProgress()
     bar.Count = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     bar.Count:SetPoint("TOP", bar, "BOTTOM", 0, -4)
 
+    local btn = CreateFrame("Button", "KovSuiteAGCompareButton", p, "UIPanelButtonTemplate")
+    btn:SetSize(110, 22)
+    btn:SetPoint("BOTTOM", 0, 8)
+    btn:SetText("Comparar")
+    btn:SetScript("OnClick", function() StartCompare() end)
+    btn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Comparar")
+        GameTooltip:AddLine("Calcula GSI y Ratio de los resultados de esta búsqueda.", 1, 1, 1, true)
+        GameTooltip:AddLine("Al hacer otra búsqueda hay que volver a pulsarlo.", 1, 0.82, 0, true)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    p.CompareButton = btn
+
     p:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText("Cálculo GSI")
+        GameTooltip:AddLine("Pulsa Comparar para calcular los resultados de la búsqueda actual.", 1, 1, 1, true)
         GameTooltip:AddLine("Resultados con su valor GSI ya calculado / resultados cargados.", 1, 1, 1, true)
         GameTooltip:AddLine("Verde: todos los resultados cargados del servidor y calculados.", 1, 0.82, 0, true)
         GameTooltip:Show()
@@ -400,6 +424,13 @@ end
 local function UpdateProgress()
     if not progress then return end
     panel.SetName:SetText(ComparedSetText())
+    if not comparing then
+        progress:SetMinMaxValues(0, 1)
+        progress:SetValue(0)
+        progress:SetStatusBarColor(1, 0.82, 0)
+        progress.Count:SetText("|cffaaaaaaPulsa Comparar para calcular|r")
+        return
+    end
     local res = browse and browse.browseResults
     local total, done = 0, 0
     if res then
@@ -427,13 +458,13 @@ end
 -- Pide al servidor el siguiente bloque de resultados hasta tenerlos todos
 local requestPending = false
 local function RequestMoreIfNeeded()
-    if requestPending or not DB().autoLoad then return end
+    if requestPending or not comparing or not DB().autoLoad then return end
     if not (C_AuctionHouse and C_AuctionHouse.RequestMoreBrowseResults) then return end
     if not (browse and browse:IsVisible()) or HasFullResults() then return end
     requestPending = true
     C_Timer.After(0.2, function()
         requestPending = false
-        if browse and browse:IsVisible() and not HasFullResults() then
+        if comparing and browse and browse:IsVisible() and not HasFullResults() then
             pcall(C_AuctionHouse.RequestMoreBrowseResults)
         end
     end)
@@ -447,6 +478,27 @@ OnRatingsChanged = function(queueEmpty)
         if queueEmpty or now - lastResort > 0.6 then SortResults() end
     end
     RefreshCells()
+end
+
+-- Botón "Comparar": calcula (y carga entera, si autoLoad) la búsqueda actual
+StartCompare = function()
+    if not (browse and browse:IsVisible()) then return end
+    comparing = true
+    statsDirty = true
+    ComputeStats() -- encola el cálculo de todos los resultados cargados
+    if sortActive then SortResults() end
+    RefreshCells()
+    UpdateProgress()
+    RequestMoreIfNeeded()
+end
+
+-- Búsqueda nueva o AH cerrada: se apaga el cálculo y se descarta lo pendiente
+-- (la caché se conserva: volver a comparar un objeto ya visto es instantáneo)
+local function StopCompare()
+    comparing = false
+    wipe(queue); wipe(queued); wipe(attempts)
+    worker:Hide()
+    statsDirty = true
 end
 
 local function ClearCache()
@@ -496,6 +548,7 @@ local CellMixin = {}
 function CellMixin:OnLineEnter() end
 function CellMixin:OnLineLeave() end
 function CellMixin:Populate(rowData)
+    if not comparing then self.Text:SetText(""); return end
     local link = ItemLinkFor(rowData)
     self.Text:SetText(link and FormatRating(Rate(link)) or "")
 end
@@ -505,7 +558,7 @@ function RatioCellMixin:OnLineEnter() end
 function RatioCellMixin:OnLineLeave() end
 function RatioCellMixin:Populate(rowData)
     local fs = self.Text
-    local link = ItemLinkFor(rowData)
+    local link = comparing and ItemLinkFor(rowData)
     if not link then fs:SetText(""); return end
     local rt = Rate(link)
     if rt == nil then
@@ -637,9 +690,18 @@ local function Install()
         il:SetTableBuilderLayout(il.tableBuilderLayoutFunction) -- maquetar ya con la columna
     end
 
-    -- cada vez que llegan resultados, reaplicar el orden
+    -- cada búsqueda nueva, la haga quien la haga (Blizzard, Auctionator...), apaga el cálculo
+    if C_AuctionHouse and C_AuctionHouse.SendBrowseQuery then
+        hooksecurefunc(C_AuctionHouse, "SendBrowseQuery", function()
+            StopCompare()
+            UpdateProgress()
+        end)
+    end
+
+    -- cada vez que llegan resultados, reaplicar el orden (solo tras pulsar Comparar)
     hooksecurefunc(bf, "UpdateBrowseResults", function()
         statsDirty = true
+        if not comparing then UpdateProgress() return end
         ComputeStats() -- encola el calculo de todos los resultados cargados
         if sortActive then SortResults() end
         RefreshCells()
@@ -654,10 +716,7 @@ local function Install()
         hooksecurefunc(GSI_ItemOverlay, "ClearCache", ClearCache)
     end
     -- al cerrar la AH se detiene todo cálculo pendiente
-    _G.AuctionHouseFrame:HookScript("OnHide", function()
-        wipe(queue); wipe(queued); wipe(attempts)
-        worker:Hide()
-    end)
+    _G.AuctionHouseFrame:HookScript("OnHide", StopCompare)
 end
 
 local ev = CreateFrame("Frame")
@@ -689,7 +748,7 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         local db = Module.db
         if not db then Print("aún no se ha cargado la configuración") return end
         db.autoLoad = not db.autoLoad
-        Print("Cargar todos los resultados sin hacer scroll: " .. (db.autoLoad and "sí" or "no"))
+        Print("Al comparar, cargar todos los resultados sin hacer scroll: " .. (db.autoLoad and "sí" or "no"))
         RequestMoreIfNeeded()
     elseif msg == "debug" then
         Install()
@@ -701,6 +760,7 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         Print("Columna creada: " .. tostring(myCol ~= nil) .. " | cabecera: " .. tostring(myHeader ~= nil))
         Print("Columna Ratio creada: " .. tostring(myRatioCol ~= nil))
         Print("Resultados cargados: " .. tostring(browse and browse.browseResults and #browse.browseResults or "n/d"))
+        Print("Comparando: " .. tostring(comparing))
         Print("Cálculos en cola: " .. #queue)
         Print("Todos los resultados recibidos del servidor: " .. tostring(HasFullResults()))
         if GSI_UI and GSI_UI.GetWornSetWeights then
@@ -719,7 +779,7 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         Print("RequestMoreBrowseResults disponible: " .. tostring(C_AuctionHouse and C_AuctionHouse.RequestMoreBrowseResults ~= nil))
     else
         Print("/kag porcentaje - alterna diferencia numérica / porcentaje")
-        Print("/kag cargar     - cargar todos los resultados sin hacer scroll (sí/no)")
+        Print("/kag cargar     - al comparar, cargar todos los resultados sin hacer scroll (sí/no)")
         Print("/kag debug      - estado del módulo (úsalo con la AH abierta)")
     end
 end
