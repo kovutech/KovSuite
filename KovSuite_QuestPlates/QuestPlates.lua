@@ -1,6 +1,8 @@
 -- KovSuite - Quest Plates
--- Muestra un icono sobre las placas de nombre de las unidades relacionadas
--- con tus misiones activas: ! si aún te falta algo, ? si ya está completo.
+-- Muestra, a la derecha de la barra de vida de las unidades relacionadas con
+-- tus misiones activas, un icono con el tipo de objetivo y su progreso ("4/6"):
+--   espada = hay que matar la unidad · saco = hay que conseguir un objeto
+--   ! / ? = otro tipo de objetivo (hablar, evento…), pendiente o completo
 --
 -- Una unidad se considera relacionada si:
 --   1) su tooltip menciona el título de una misión de tu diario, o
@@ -8,15 +10,25 @@
 
 local DEFAULTS = {
     enabled = true,
-    size = 22,             -- tamaño del icono
-    anchor = "LEFT",       -- LEFT, RIGHT o TOP respecto a la placa
+    size = 16,             -- tamaño del icono
+    anchor = "RIGHT",      -- LEFT, RIGHT, TOP, BOTTOM o CENTER respecto a la barra de vida
+    x = 0, y = 0,          -- desplazamiento extra en píxeles desde ese anclaje
     showComplete = false,  -- marcar también unidades cuya misión ya está completa
+    layout = 0,            -- versión de la disposición (migración de ajustes)
 }
+local LAYOUT_VERSION = 2   -- v2: icono por tipo + progreso, a la derecha
+local OFFSET_MAX = 150     -- límite de los deslizadores X/Y
+local SIZE_MIN, SIZE_MAX = 10, 48
 
 local Module = KovSuite:RegisterModule("QuestPlates", DEFAULTS)
 
-local ICON_PENDING = "Interface\\GossipFrame\\AvailableQuestIcon"
-local ICON_DONE    = "Interface\\GossipFrame\\ActiveQuestIcon"
+local ICONS = {
+    kill    = "Interface\\Icons\\INV_Sword_04",
+    item    = "Interface\\Icons\\INV_Misc_Bag_08",
+    pending = "Interface\\GossipFrame\\AvailableQuestIcon",
+    done    = "Interface\\GossipFrame\\ActiveQuestIcon",
+}
+local CROPPED = { kill = true, item = true } -- iconos con borde: se recorta
 
 local function DB() return Module.db or DEFAULTS end
 
@@ -24,31 +36,85 @@ local function Print(...)
     print("|cff33ff99KovSuite QuestPlates|r:", ...)
 end
 
-local lastError -- último error capturado al actualizar una placa (/kqp debug)
+local lastError  -- último error capturado al actualizar una placa (/kqp debug)
+local panelError -- error al crear el panel de configuración
+
+local function Clamp(v, lo, hi)
+    if v < lo then return lo elseif v > hi then return hi end
+    return v
+end
+
+local function Round(v) return math.floor(v + 0.5) end
+
+-- ¿Aparece `needle` en `hay` como palabra completa? Admite plural ("lobo" en "lobos asesinados").
+-- Los bytes >= 128 (letras acentuadas en UTF-8) cuentan como letra.
+local function IsLetter(b)
+    return b ~= nil and (b >= 128 or (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122))
+end
+
+local function ContainsWord(hay, needle)
+    if not needle or needle == "" then return false end
+    local init = 1
+    while true do
+        local s, e = hay:find(needle, init, true)
+        if not s then return false end
+        local after = e + 1
+        if hay:sub(after, after + 1) == "es" then after = after + 2
+        elseif hay:sub(after, after) == "s" then after = after + 1 end
+        if not IsLetter(hay:byte(s - 1)) and not IsLetter(hay:byte(after)) then return true end
+        init = s + 1
+    end
+end
 
 ---------------------------------------------------------------------
 -- Diario de misiones
 ---------------------------------------------------------------------
-local questTitles = {}  -- [título] = true
-local killTargets = {}  -- lista de { text = objetivo en minúsculas, done = bool }
+local questTitles = {}     -- [título] = true
+local objectives = {}      -- { text, key, kind, have, need, done, quest }
+local questObjectives = {} -- [título] = lista de objetivos de esa misión
 
-local function AddObjective(text, objType, finished)
-    if objType ~= "monster" or type(text) ~= "string" or text == "" then return end
-    killTargets[#killTargets + 1] = { text = text:lower(), done = finished and true or false }
+-- Clave para comparar un objetivo con una línea del tooltip sin números ni signos
+local function Key(text)
+    return (text:lower():gsub("[%d%p%s]", ""))
+end
+
+local function KindOf(objType)
+    if objType == "monster" then return "kill" end
+    if objType == "item" then return "item" end
+    return "other"
+end
+
+local function AddObjective(quest, text, objType, finished, have, need)
+    if type(text) ~= "string" or text == "" then return end
+    if not have then
+        local h, n = text:match("(%d+)%s*/%s*(%d+)")
+        have, need = tonumber(h), tonumber(n)
+    end
+    local o = {
+        text = text:lower(), key = Key(text), kind = KindOf(objType),
+        have = have, need = need, done = finished and true or false, quest = quest,
+    }
+    objectives[#objectives + 1] = o
+    if quest then
+        local list = questObjectives[quest]
+        if not list then list = {}; questObjectives[quest] = list end
+        list[#list + 1] = o
+    end
 end
 
 local function ScanQuestLog()
     wipe(questTitles)
-    wipe(killTargets)
+    wipe(objectives)
+    wipe(questObjectives)
 
     if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
         for i = 1, C_QuestLog.GetNumQuestLogEntries() do
             local info = C_QuestLog.GetInfo(i)
             if info and not info.isHeader then
                 if info.title then questTitles[info.title] = true end
-                local objectives = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(info.questID)
-                for _, o in ipairs(objectives or {}) do
-                    AddObjective(o.text, o.type, o.finished)
+                local objs = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(info.questID)
+                for _, o in ipairs(objs or {}) do
+                    AddObjective(info.title, o.text, o.type, o.finished, o.numFulfilled, o.numRequired)
                 end
             end
         end
@@ -58,11 +124,45 @@ local function ScanQuestLog()
             if not isHeader then
                 if title then questTitles[title] = true end
                 for j = 1, GetNumQuestLeaderBoards(i) do
-                    AddObjective(GetQuestLogLeaderBoard(j, i))
+                    local text, objType, finished = GetQuestLogLeaderBoard(j, i)
+                    AddObjective(title, text, objType, finished)
                 end
             end
         end
     end
+end
+
+-- Tipo de una línea de progreso del tooltip, buscando su objetivo en el diario
+local KILL_WORDS = { "slain", "killed", "muert", "matad", "asesinad", "derrotad" }
+
+local function FindObjective(list, key, fuzzy)
+    for _, o in ipairs(list) do
+        if o.key == key then return o end
+    end
+    -- el tooltip puede abreviar el texto del objetivo ("Neófito: 2/8" frente a "Neófito asesinado: 2/8")
+    if fuzzy and #key >= 4 then
+        for _, o in ipairs(list) do
+            if #o.key >= 4 and (o.key:find(key, 1, true) or key:find(o.key, 1, true)) then
+                return o
+            end
+        end
+    end
+end
+
+-- Devuelve tipo y clave: la del objetivo del diario si se encuentra, para no repetirlo.
+-- quest: título de la misión bajo la que aparece la línea; la búsqueda aproximada
+-- solo mira los objetivos de esa misión, para no confundirlos con los de otra.
+local function KindOfLine(text, unitName, quest)
+    local key = Key(text)
+    local scope = quest and questObjectives[quest]
+    local o = (scope and FindObjective(scope, key, true)) or FindObjective(objectives, key, false)
+    if o then return o.kind, o.key end
+    local l = text:lower()
+    if unitName and unitName ~= "" and ContainsWord(l, unitName:lower()) then return "kill", key end
+    for _, w in ipairs(KILL_WORDS) do
+        if l:find(w, 1, true) then return "kill", key end
+    end
+    return "item", key
 end
 
 ---------------------------------------------------------------------
@@ -101,106 +201,265 @@ local function TooltipLines(unit)
     return lines
 end
 
--- Devuelve: relacionada, pendiente
-local function MatchTooltip(unit)
+-- Una coincidencia por objetivo: { key, kind, text, pending }
+--   kind: "kill" | "item" | "other" · text: "4/6", "45%" o nil
+-- Una unidad puede tener varias: p. ej. matarla (2/8) y saquear algo que suelta (5/25).
+local function NewMatch(key, kind, have, need, pending, pct)
+    local text
+    if pct then text = pct .. "%"
+    elseif have and need then text = have .. "/" .. need end
+    return { key = key, kind = kind, text = text, pending = pending }
+end
+
+-- Añade una coincidencia sin repetir objetivos (el tooltip y el diario pueden dar el mismo)
+local function AddMatch(list, m)
+    for i, o in ipairs(list) do
+        if o.key == m.key then
+            -- el del diario sabe el tipo con seguridad; el del tooltip, el progreso al momento
+            if not o.text and m.text then list[i] = m end
+            return
+        end
+    end
+    list[#list + 1] = m
+end
+
+-- Los títulos del tooltip llevan delante el nivel y a veces un icono: "! [40] Salvar Clarosol"
+local function CleanTitle(text)
+    text = text:gsub("|T.-|t", ""):gsub("|A.-|a", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    text = text:gsub("^%s+", ""):gsub("^[!%?]%s*", ""):gsub("^%[[^%]]*%]%s*", ""):gsub("%s+$", "")
+    return text
+end
+
+-- Título de misión del diario que corresponde a la línea, o nil
+local function QuestTitleOf(text)
+    if questTitles[text] then return text end
+    local clean = CleanTitle(text)
+    if questTitles[clean] then return clean end
+end
+
+-- Nombres de los compañeros de grupo: en el tooltip, su progreso va debajo de su nombre
+local function GroupNames()
+    if not (IsInGroup and IsInGroup()) then return nil end
+    local set = {}
+    local prefix = (IsInRaid and IsInRaid()) and "raid" or "party"
+    for i = 1, (GetNumGroupMembers and GetNumGroupMembers() or 0) do
+        local name = UnitName(prefix .. i)
+        if name then set[name] = true end
+    end
+    return set
+end
+
+local function IsGroupName(text, group)
+    local clean = CleanTitle(text)
+    return group[clean] or group[clean:match("^(.-)%-") or ""] or false
+end
+
+local function MatchTooltip(unit, list)
     local lines = TooltipLines(unit)
-    local found, pending, progressSeen = false, false, false
-    local inQuest = false
+    local unitName = UnitName(unit)
+    local group = GroupNames()
+    local found, progressSeen = false, false
+    local quest -- misión cuyo bloque se está leyendo; nil fuera de un bloque propio
     for i = 2, #lines do
         local text = lines[i]
         if text then
-            if questTitles[text] then
-                found, inQuest = true, true
-            elseif inQuest then
+            local title = QuestTitleOf(text)
+            if title then
+                found, quest = true, title
+            elseif group and IsGroupName(text, group) then
+                quest = nil -- lo que sigue es el progreso de un compañero, no el tuyo
+            elseif quest then
                 local have, need = text:match("(%d+)%s*/%s*(%d+)")
                 if have then
                     progressSeen = true
-                    if tonumber(have) < tonumber(need) then pending = true end
+                    have, need = tonumber(have), tonumber(need)
+                    local kind, key = KindOfLine(text, unitName, quest)
+                    AddMatch(list, NewMatch(key, kind, have, need, have < need))
                 else
                     local pct = text:match("(%d+)%%")
                     if pct then
                         progressSeen = true
-                        if tonumber(pct) < 100 then pending = true end
+                        pct = tonumber(pct)
+                        local kind, key = KindOfLine(text, unitName, quest)
+                        AddMatch(list, NewMatch(key, kind, nil, nil, pct < 100, pct))
                     end
                 end
             end
         end
     end
-    -- Misión mencionada sin barra de progreso (p. ej. hablar con alguien): pendiente
-    if found and not progressSeen then pending = true end
-    return found, pending
+    return found, progressSeen
 end
 
-local function MatchKillTargets(name)
+local function MatchKillTargets(name, list)
     local lname = name:lower()
-    local found, pending = false, false
-    for _, o in ipairs(killTargets) do
-        if o.text:find(lname, 1, true) then
-            found = true
-            if not o.done then pending = true end
+    for _, o in ipairs(objectives) do
+        if o.kind == "kill" and ContainsWord(o.text, lname) then
+            AddMatch(list, NewMatch(o.key, "kill", o.have, o.need, not o.done))
         end
     end
-    return found, pending
 end
 
--- Devuelve "pending", "done" o nil
+local KIND_ORDER = { kill = 1, item = 2, other = 3 }
+
+-- Devuelve la lista de coincidencias de la unidad (vacía si no tiene nada que ver)
 local function Evaluate(unit)
-    if not UnitExists(unit) or UnitIsPlayer(unit) then return nil end
-    local f1, p1 = MatchTooltip(unit)
-    local f2, p2 = false, false
+    local list = {}
+    if not UnitExists(unit) or UnitIsPlayer(unit) then return list end
+    local found, progressSeen = MatchTooltip(unit, list)
     local name = UnitName(unit)
-    if name then f2, p2 = MatchKillTargets(name) end
-    if not (f1 or f2) then return nil end
-    return (p1 or p2) and "pending" or "done"
+    if name then MatchKillTargets(name, list) end
+    -- misión mencionada sin barra de progreso (p. ej. hablar con alguien): pendiente
+    if found and not progressSeen and #list == 0 then
+        list[1] = NewMatch("other", "other", nil, nil, true)
+    end
+    table.sort(list, function(a, b)
+        if a.kind ~= b.kind then return KIND_ORDER[a.kind] < KIND_ORDER[b.kind] end
+        return a.key < b.key
+    end)
+    return list
+end
+
+-- Lo que se muestra: los objetivos pendientes; si no queda ninguno, los completos (opcional)
+local function Visible(list, showComplete)
+    local out = {}
+    for _, m in ipairs(list) do if m.pending then out[#out + 1] = m end end
+    if #out == 0 and showComplete then return list end
+    return out
 end
 
 ---------------------------------------------------------------------
--- Iconos en las placas
+-- Marcas en las placas: icono + progreso
 ---------------------------------------------------------------------
-local icons = {} -- [placa] = textura
+local marks = {} -- [placa] = frame
+
+-- anclaje -> punto de la marca, punto de la barra, separación base
+local ANCHOR_POINTS = {
+    RIGHT  = { "LEFT",   "RIGHT",   2,  0 },
+    LEFT   = { "RIGHT",  "LEFT",   -2,  0 },
+    TOP    = { "BOTTOM", "TOP",     0,  4 },
+    BOTTOM = { "TOP",    "BOTTOM",  0, -4 },
+    CENTER = { "CENTER", "CENTER",  0,  0 },
+}
 
 local function AnchorFrame(plate)
     local uf = plate.UnitFrame
     return (uf and (uf.healthBar or uf.HealthBar or uf)) or plate
 end
 
-local function PlaceIcon(tex, plate)
+-- Marca: fila de iconos con su progreso (se usa en las placas y en la vista previa)
+local SEG_GAP = 6 -- separación entre objetivos
+
+local function CreateMark(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.segs, f.n = {}, 0
+    return f
+end
+
+local function Segment(f, i)
+    local s = f.segs[i]
+    if not s then
+        s = {}
+        s.Icon = f:CreateTexture(nil, "OVERLAY")
+        s.Text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        s.Text:SetShadowOffset(1, -1)
+        s.fontFile, s.fontSize, s.fontFlags = s.Text:GetFont()
+        f.segs[i] = s
+    end
+    return s
+end
+
+-- entries: lista de { kind, text, pending }
+local function SetMarkContent(f, entries)
+    for i, e in ipairs(entries) do
+        local s = Segment(f, i)
+        local icon = (e.kind == "kill" or e.kind == "item") and e.kind or (e.pending and "pending" or "done")
+        s.Icon:SetTexture(ICONS[icon])
+        if CROPPED[icon] then s.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) else s.Icon:SetTexCoord(0, 1, 0, 1) end
+        -- el "?" de misión completa ya es su propio aviso: solo se apagan espada y saco
+        s.Icon:SetDesaturated(not e.pending and icon ~= "done")
+        s.Icon:Show()
+        if e.text then
+            s.Text:SetText(e.text)
+            if e.pending then s.Text:SetTextColor(1, 0.82, 0) else s.Text:SetTextColor(0.3, 1, 0.3) end
+            s.Text:Show()
+        else
+            s.Text:Hide()
+        end
+    end
+    for i = #entries + 1, #f.segs do
+        f.segs[i].Icon:Hide()
+        f.segs[i].Text:Hide()
+    end
+    f.n = #entries
+end
+
+-- Coloca la marca junto a la barra según la configuración
+local function PlaceMark(f, bar)
     local db = DB()
-    local anchor = AnchorFrame(plate)
-    tex:ClearAllPoints()
-    tex:SetSize(db.size, db.size)
-    if db.anchor == "RIGHT" then
-        tex:SetPoint("LEFT", anchor, "RIGHT", 2, 0)
-    elseif db.anchor == "TOP" then
-        tex:SetPoint("BOTTOM", anchor, "TOP", 0, 4)
-    else
-        tex:SetPoint("RIGHT", anchor, "LEFT", -2, 0)
+    local size = db.size
+    local ap = ANCHOR_POINTS[db.anchor] or ANCHOR_POINTS.RIGHT
+    local x = 0
+    local fontSize = math.max(8, Round(size * 0.6)) -- el texto crece con el icono
+    for i = 1, f.n do
+        local s = f.segs[i]
+        if s.fontFile and s.fontSize ~= fontSize then
+            s.Text:SetFont(s.fontFile, fontSize, s.fontFlags or "")
+            s.fontSize = fontSize
+        end
+        if i > 1 then x = x + SEG_GAP end
+        s.Icon:SetSize(size, size)
+        s.Icon:ClearAllPoints()
+        s.Icon:SetPoint("LEFT", f, "LEFT", x, 0)
+        x = x + size
+        s.Text:ClearAllPoints()
+        if s.Text:IsShown() then
+            s.Text:SetPoint("LEFT", s.Icon, "RIGHT", 2, 0)
+            x = x + 2 + s.Text:GetStringWidth()
+        end
+    end
+    f:SetSize(math.max(x, 1), size)
+    f:ClearAllPoints()
+    f:SetPoint(ap[1], bar, ap[2], ap[3] + (db.x or 0), ap[4] + (db.y or 0))
+end
+
+local function GetMark(plate)
+    local f = marks[plate]
+    if f then return f end
+    f = CreateMark(plate)
+    f:SetFrameLevel(plate:GetFrameLevel() + 10)
+    marks[plate] = f
+    return f
+end
+
+local function LayoutMark(f, plate)
+    PlaceMark(f, AnchorFrame(plate))
+end
+
+-- Recoloca las marcas visibles sin volver a evaluar las unidades
+local function RelayoutAll()
+    for plate, f in pairs(marks) do
+        if f:IsShown() then pcall(LayoutMark, f, plate) end
     end
 end
 
 local function HidePlate(plate)
-    local tex = plate and icons[plate]
-    if tex then tex:Hide() end
+    local f = plate and marks[plate]
+    if f then f:Hide() end
 end
 
 local function UpdateUnit(unit)
     local plate = C_NamePlate.GetNamePlateForUnit(unit)
     if not plate then return end -- placa protegida (p. ej. aliados en mazmorras)
     local db = DB()
-    local state = db.enabled and Evaluate(unit) or nil
-    if state == "done" and not db.showComplete then state = nil end
-    if not state then
+    local entries = db.enabled and Visible(Evaluate(unit), db.showComplete) or {}
+    if #entries == 0 then
         HidePlate(plate)
         return
     end
-    local tex = icons[plate]
-    if not tex then
-        tex = plate:CreateTexture(nil, "OVERLAY")
-        icons[plate] = tex
-    end
-    PlaceIcon(tex, plate)
-    tex:SetTexture(state == "pending" and ICON_PENDING or ICON_DONE)
-    tex:Show()
+    local f = GetMark(plate)
+    SetMarkContent(f, entries)
+    LayoutMark(f, plate)
+    f:Show()
 end
 
 local function SafeUpdate(unit)
@@ -227,12 +486,418 @@ local function RequestRefresh()
 end
 
 ---------------------------------------------------------------------
+-- Panel de configuración: placa de ejemplo con arrastrar y soltar
+---------------------------------------------------------------------
+local panel, category, SyncPanel, RefreshPanel
+local syncing = false
+local SNAP = 6 -- distancia (px) a la que la marca se pega a su posición base
+
+local ANCHOR_NAMES = {
+    RIGHT = "derecha", LEFT = "izquierda", TOP = "arriba", BOTTOM = "abajo", CENTER = "centro",
+}
+
+-- Medidas de una placa real, en píxeles de pantalla, para que la vista previa coincida:
+-- { w, h = barra de vida, scale = escala efectiva de la placa (la de la marca) }.
+-- Se recuerda la última medida por si al abrir el panel no hay placas a la vista.
+local realPlate
+
+local function MeasureRealPlate()
+    for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
+        local bar = AnchorFrame(plate)
+        local w, h = bar:GetSize()
+        if w and h and w > 10 and h > 2 then
+            local s = bar:GetEffectiveScale()
+            realPlate = { w = w * s, h = h * s, scale = plate:GetEffectiveScale() }
+            return true
+        end
+    end
+    return false
+end
+
+-- Calcula anclaje y desplazamiento a partir de dónde está la marca respecto a la barra.
+-- Se trabaja en píxeles de pantalla y el resultado se da en unidades de la marca,
+-- que son las que usa SetPoint, aunque marca y barra tengan escalas distintas.
+-- Sin Mayús, cada eje se pega a la posición base si está a menos de SNAP píxeles.
+-- clamped = true si la marca está más lejos de lo que permite OFFSET_MAX.
+local function FromDrop(mark, bar, free)
+    local ml, mr, mt, mb = mark:GetLeft(), mark:GetRight(), mark:GetTop(), mark:GetBottom()
+    local bl, br, bt, bb = bar:GetLeft(), bar:GetRight(), bar:GetTop(), bar:GetBottom()
+    if not (ml and bl) then return end
+    local ms, bs = mark:GetEffectiveScale(), bar:GetEffectiveScale()
+    ml, mr, mt, mb = ml * ms, mr * ms, mt * ms, mb * ms
+    bl, br, bt, bb = bl * bs, br * bs, bt * bs, bb * bs
+    local mx, my = (ml + mr) / 2, (mt + mb) / 2
+    local bx, by = (bl + br) / 2, (bt + bb) / 2
+    local anchor, x, y
+    if mx > br then
+        anchor, x, y = "RIGHT", (ml - br) / ms - 2, (my - by) / ms
+    elseif mx < bl then
+        anchor, x, y = "LEFT", (mr - bl) / ms + 2, (my - by) / ms
+    elseif my > bt then
+        anchor, x, y = "TOP", (mx - bx) / ms, (mb - bt) / ms - 4
+    elseif my < bb then
+        anchor, x, y = "BOTTOM", (mx - bx) / ms, (mt - bb) / ms + 4
+    else
+        anchor, x, y = "CENTER", (mx - bx) / ms, (my - by) / ms
+    end
+    x, y = Round(x), Round(y)
+    local snapped = false
+    if not free then
+        if math.abs(x) <= SNAP then x = 0 end
+        if math.abs(y) <= SNAP then y = 0 end
+        snapped = (x == 0 and y == 0)
+    end
+    local cx, cy = Clamp(x, -OFFSET_MAX, OFFSET_MAX), Clamp(y, -OFFSET_MAX, OFFSET_MAX)
+    return anchor, cx, cy, snapped, (cx ~= x or cy ~= y)
+end
+
+local function MakeCheck(parent, text, onClick)
+    local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+    local lbl = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    lbl:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    lbl:SetText(text)
+    cb:SetScript("OnClick", function(self) onClick(self:GetChecked() and true or false) end)
+    return cb
+end
+
+local function MakeSlider(parent, label, minV, maxV, onChange)
+    local ok, s = pcall(CreateFrame, "Slider", nil, parent, "OptionsSliderTemplate")
+    if not ok or not s then
+        s = CreateFrame("Slider", nil, parent)
+        s:SetOrientation("HORIZONTAL")
+        s:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+        local bg = s:CreateTexture(nil, "BACKGROUND")
+        bg:SetColorTexture(0.15, 0.15, 0.15, 0.9)
+        bg:SetPoint("LEFT"); bg:SetPoint("RIGHT"); bg:SetHeight(6)
+    end
+    -- textos propios del template (si los tiene): se usan los nuestros
+    for _, k in ipairs({ "Low", "High", "Text" }) do if s[k] then s[k]:SetText("") end end
+    s:SetSize(200, 16)
+    s:SetMinMaxValues(minV, maxV)
+    s:SetValueStep(1)
+    if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+    s.Label = s:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    s.Label:SetPoint("BOTTOMLEFT", s, "TOPLEFT", 0, 3)
+    s.Label:SetText(label)
+    s.Value = s:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    s.Value:SetPoint("LEFT", s, "RIGHT", 8, 0)
+    s:SetScript("OnValueChanged", function(self, v)
+        v = Round(v)
+        self.Value:SetText(v)
+        if not syncing then onChange(v) end
+    end)
+    return s
+end
+
+local function BuildOptions()
+    panel = CreateFrame("Frame")
+    panel.name = "KovSuite Quest Plates"
+
+    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("KovSuite Quest Plates")
+
+    local sub = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    sub:SetText("Arrastra la marca a donde quieras. Se pega a los lados de la barra; mantén Mayús para colocarla libre.")
+
+    -- Zona de la vista previa
+    local stage = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+    stage:SetPoint("TOPLEFT", 16, -62)
+    stage:SetSize(420, 170)
+    if stage.SetBackdrop then
+        stage:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 14,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        stage:SetBackdropColor(0.05, 0.05, 0.08, 0.9)
+    end
+
+    -- Placa de ejemplo: nombre + barra de vida
+    local bar = CreateFrame("StatusBar", nil, stage)
+    bar:SetSize(120, 12)
+    bar:SetPoint("CENTER", 0, -6)
+    bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetStatusBarColor(0.85, 0.1, 0.1)
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(0.7)
+    local bbg = bar:CreateTexture(nil, "BACKGROUND")
+    bbg:SetPoint("TOPLEFT", -1, 1); bbg:SetPoint("BOTTOMRIGHT", 1, -1)
+    bbg:SetColorTexture(0, 0, 0, 0.85)
+    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    name:SetPoint("BOTTOM", bar, "TOP", 0, 3)
+    name:SetText("Alimaña kóbold")
+
+    -- Guía verde del lado al que se pegará
+    local guide = stage:CreateTexture(nil, "ARTWORK")
+    guide:SetColorTexture(0.2, 1, 0.2, 0.8)
+    guide:Hide()
+    local function ShowGuide(anchor)
+        guide:ClearAllPoints()
+        local gw, gh = bar:GetWidth() + 10, bar:GetHeight() + 6
+        if anchor == "RIGHT" or anchor == "LEFT" then
+            guide:SetSize(2, gh)
+            guide:SetPoint("CENTER", bar, anchor, 0, 0)
+        elseif anchor == "TOP" or anchor == "BOTTOM" then
+            guide:SetSize(gw, 2)
+            guide:SetPoint("CENTER", bar, anchor, 0, 0)
+        else
+            guide:SetSize(gw, gh)
+            guide:SetPoint("CENTER", bar, "CENTER")
+            guide:SetColorTexture(0.2, 1, 0.2, 0.25)
+            guide:Show()
+            return
+        end
+        guide:SetColorTexture(0.2, 1, 0.2, 0.8)
+        guide:Show()
+    end
+
+    local KILL = { kind = "kill", text = "2/8", pending = true }
+    local LOOT = { kind = "item", text = "5/25", pending = true }
+    local TALK = { kind = "other", pending = true }
+    local preview = { entries = { KILL, LOOT } }
+
+    -- Fantasma: muestra dónde quedará la marca al soltarla
+    local ghost = CreateMark(stage)
+    ghost:SetAlpha(0.4)
+    ghost:Hide()
+
+    local mark = CreateMark(stage)
+    mark:SetFrameLevel(stage:GetFrameLevel() + 5)
+    mark:EnableMouse(true)
+    mark:SetMovable(true)
+    mark:SetClampedToScreen(true)
+    mark:RegisterForDrag("LeftButton")
+    local hl = mark:CreateTexture(nil, "BACKGROUND")
+    hl:SetPoint("TOPLEFT", -2, 2); hl:SetPoint("BOTTOMRIGHT", 2, -2)
+    hl:SetColorTexture(1, 1, 1, 0.12)
+    hl:Hide()
+    mark:SetScript("OnEnter", function(self)
+        hl:Show()
+        SetCursor("UI_MOVE_CURSOR")
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Arrástrame")
+        GameTooltip:AddLine("Mayús: colocar sin pegarse a la barra.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    mark:SetScript("OnLeave", function()
+        hl:Hide()
+        ResetCursor()
+        GameTooltip:Hide()
+    end)
+
+    -- Texto de estado: escala de la vista previa y aviso de límite
+    local scaleText = stage:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    scaleText:SetPoint("TOPRIGHT", -10, -10)
+    local limitText = stage:CreateFontString(nil, "OVERLAY", "GameFontRedSmall")
+    limitText:SetPoint("TOP", stage, "TOP", 0, -10)
+    limitText:SetText(("Límite: %d px desde la barra"):format(OFFSET_MAX))
+    limitText:Hide()
+
+    -- Ajusta la barra de ejemplo y la escala de la marca a las de una placa real
+    local function ApplyScale()
+        local se = stage:GetEffectiveScale()
+        if realPlate then
+            bar:SetSize(realPlate.w / se, realPlate.h / se)
+            mark:SetScale(realPlate.scale / se)
+            ghost:SetScale(realPlate.scale / se)
+            scaleText:SetText("Tamaño real de tus placas")
+        else
+            bar:SetSize(120, 12)
+            mark:SetScale(1)
+            ghost:SetScale(1)
+            scaleText:SetText("Sin placas a la vista: tamaño aproximado")
+        end
+    end
+
+    local function Refresh()
+        ApplyScale()
+        SetMarkContent(mark, preview.entries)
+        PlaceMark(mark, bar)
+        RelayoutAll()
+    end
+
+    local function OnDragUpdate(self)
+        local db = Module.db
+        if not db then return end
+        local anchor, x, y, snapped, clamped = FromDrop(self, bar, IsShiftKeyDown())
+        if not anchor then return end
+        db.anchor, db.x, db.y = anchor, x, y
+        -- el fantasma marca dónde quedará al soltar (ya recortado al límite)
+        SetMarkContent(ghost, preview.entries)
+        PlaceMark(ghost, bar)
+        ghost:Show()
+        ghost:SetAlpha(clamped and 0.7 or 0.4)
+        limitText:SetShown(clamped)
+        if snapped then ShowGuide(anchor) else guide:Hide() end
+        RelayoutAll()
+        SyncPanel()
+    end
+
+    mark:SetScript("OnDragStart", function(self)
+        GameTooltip:Hide()
+        self:StartMoving()
+        self:SetScript("OnUpdate", OnDragUpdate)
+    end)
+    mark:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        self:SetScript("OnUpdate", nil)
+        OnDragUpdate(self)
+        ghost:Hide()
+        guide:Hide()
+        limitText:Hide()
+        Refresh()
+    end)
+
+    -- Selector de lo que muestra la vista previa
+    local kinds = {
+        { entries = { KILL, LOOT }, icons = { ICONS.kill, ICONS.item }, tip = "Matar y saquear" },
+        { entries = { KILL },       icons = { ICONS.kill },             tip = "Matar" },
+        { entries = { LOOT },       icons = { ICONS.item },             tip = "Conseguir objeto" },
+        { entries = { TALK },       icons = { ICONS.pending },          tip = "Otro objetivo" },
+    }
+    local kindButtons = {}
+    local bx = 10
+    for i, k in ipairs(kinds) do
+        local b = CreateFrame("Button", nil, stage)
+        b:SetSize(20 * #k.icons, 20)
+        b:SetPoint("BOTTOMLEFT", bx, 10)
+        bx = bx + 20 * #k.icons + 6
+        for j, icon in ipairs(k.icons) do
+            local t = b:CreateTexture(nil, "ARTWORK")
+            t:SetSize(20, 20)
+            t:SetPoint("LEFT", (j - 1) * 20, 0)
+            t:SetTexture(icon)
+            if icon ~= ICONS.pending then t:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+        end
+        b:SetScript("OnClick", function()
+            preview.entries = k.entries
+            for _, o in ipairs(kindButtons) do o:SetAlpha(o == b and 1 or 0.4) end
+            Refresh()
+        end)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Vista previa: " .. k.tip)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        b:SetAlpha(i == 1 and 1 or 0.4)
+        kindButtons[i] = b
+    end
+
+    local anchorText = stage:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    anchorText:SetPoint("BOTTOMRIGHT", -10, 12)
+
+    -- Controles
+    local function Set(key, v)
+        local db = Module.db
+        if not db then return end
+        db[key] = v
+        Refresh()
+        SyncPanel()
+    end
+
+    local sSize = MakeSlider(panel, "Tamaño del icono", SIZE_MIN, SIZE_MAX, function(v) Set("size", v) end)
+    sSize:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 4, -26)
+    local sX = MakeSlider(panel, "Desplazamiento horizontal (X)", -OFFSET_MAX, OFFSET_MAX, function(v) Set("x", v) end)
+    sX:SetPoint("TOPLEFT", sSize, "BOTTOMLEFT", 0, -30)
+    local sY = MakeSlider(panel, "Desplazamiento vertical (Y)", -OFFSET_MAX, OFFSET_MAX, function(v) Set("y", v) end)
+    sY:SetPoint("TOPLEFT", sX, "BOTTOMLEFT", 0, -30)
+
+    local reset = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    reset:SetSize(160, 24)
+    reset:SetPoint("TOPLEFT", sY, "BOTTOMLEFT", -4, -20)
+    reset:SetText("Restablecer posición")
+    reset:SetScript("OnClick", function()
+        local db = Module.db
+        if not db then return end
+        db.anchor, db.x, db.y = DEFAULTS.anchor, 0, 0 -- el tamaño se queda como esté
+        Refresh()
+        SyncPanel()
+    end)
+
+    local cbOn = MakeCheck(panel, "Activado", function(v)
+        if Module.db then Module.db.enabled = v end
+        UpdateAll()
+    end)
+    cbOn:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 290, -20)
+    local cbDone = MakeCheck(panel, "Marcar también misiones completas", function(v)
+        if Module.db then Module.db.showComplete = v end
+        UpdateAll()
+    end)
+    cbDone:SetPoint("TOPLEFT", cbOn, "BOTTOMLEFT", 0, -4)
+
+    SyncPanel = function()
+        local db = DB()
+        syncing = true
+        sSize:SetValue(db.size)
+        sX:SetValue(db.x or 0)
+        sY:SetValue(db.y or 0)
+        syncing = false
+        sSize.Value:SetText(db.size)
+        sX.Value:SetText(db.x or 0)
+        sY.Value:SetText(db.y or 0)
+        cbOn:SetChecked(db.enabled)
+        cbDone:SetChecked(db.showComplete)
+        anchorText:SetText("Anclaje: |cffffffff" .. (ANCHOR_NAMES[db.anchor] or db.anchor) .. "|r")
+    end
+
+    panel:SetScript("OnShow", function()
+        MeasureRealPlate()
+        SyncPanel()
+        Refresh()
+    end)
+
+    -- Para los comandos /kqp: refleja los cambios si el panel está abierto
+    RefreshPanel = function()
+        if panel:IsShown() then
+            SyncPanel()
+            Refresh()
+        end
+    end
+
+    if Settings and Settings.RegisterCanvasLayoutCategory then
+        category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
+        Settings.RegisterAddOnCategory(category)
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(panel)
+    end
+end
+
+local function OpenOptions()
+    if not panel then
+        Print("|cffff3333el panel de configuración no se pudo crear:|r " .. tostring(panelError))
+        return
+    end
+    if category and Settings and Settings.OpenToCategory then
+        Settings.OpenToCategory(category:GetID())
+    elseif InterfaceOptionsFrame_OpenToCategory then
+        InterfaceOptionsFrame_OpenToCategory(panel)
+        InterfaceOptionsFrame_OpenToCategory(panel)
+    end
+end
+
+---------------------------------------------------------------------
 -- Eventos
 ---------------------------------------------------------------------
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:SetScript("OnEvent", function(self, event, arg1)
     if event == "PLAYER_LOGIN" then
+        -- migración: la nueva disposición va a la derecha con icono más pequeño
+        local db = Module.db
+        if db and (db.layout or 0) < LAYOUT_VERSION then
+            db.anchor, db.size, db.layout = "RIGHT", 16, LAYOUT_VERSION
+        end
+        local ok, err = pcall(BuildOptions)
+        if not ok then
+            -- un panel a medio crear no sirve: se descarta para que /kqp config avise del error
+            if panel then panel:Hide() end
+            panel, category, SyncPanel, RefreshPanel = nil, nil, nil, nil
+            panelError = tostring(err)
+        end
         ScanQuestLog()
         self:RegisterEvent("NAME_PLATE_UNIT_ADDED")
         self:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
@@ -257,18 +922,31 @@ end)
 ---------------------------------------------------------------------
 -- Comando /kqp
 ---------------------------------------------------------------------
-local ANCHORS = { izquierda = "LEFT", left = "LEFT", derecha = "RIGHT", right = "RIGHT", arriba = "TOP", top = "TOP" }
+local ANCHORS = {
+    izquierda = "LEFT", left = "LEFT", derecha = "RIGHT", right = "RIGHT",
+    arriba = "TOP", top = "TOP", abajo = "BOTTOM", bottom = "BOTTOM", centro = "CENTER", center = "CENTER",
+}
 
 local function ShowHelp()
     local db = DB()
     Print(("estado: %s · tamaño: %d · posición: %s · completas: %s"):format(
         db.enabled and "|cff33ff33activo|r" or "|cffff3333desactivado|r",
         db.size, db.anchor, db.showComplete and "sí" or "no"))
+    print("  /kqp config - panel de configuración (arrastrar y soltar)")
     print("  /kqp on | off - activar o desactivar")
-    print("  /kqp tamaño <12-48> - tamaño del icono")
-    print("  /kqp posición izquierda | derecha | arriba")
+    print("  /kqp tamaño <10-48> - tamaño del icono")
+    print("  /kqp posición izquierda | derecha | arriba | abajo | centro")
     print("  /kqp completas - marcar también misiones ya completas (sí/no)")
     print("  /kqp debug - diagnóstico sobre tu objetivo actual")
+end
+
+local function Describe(list)
+    if #list == 0 then return "nada" end
+    local parts = {}
+    for _, m in ipairs(list) do
+        parts[#parts + 1] = ("%s %s%s"):format(m.kind, m.text or "", m.pending and "" or " (completo)")
+    end
+    return table.concat(parts, ", ")
 end
 
 SLASH_KOVSUITEQP1 = "/kqp"
@@ -277,50 +955,63 @@ SlashCmdList.KOVSUITEQP = function(msg)
     if not db then Print("aún no se ha cargado la configuración") return end
     local cmd, arg = (msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
 
-    if cmd == "on" or cmd == "off" then
+    if cmd == "config" or cmd == "opciones" then
+        OpenOptions()
+    elseif cmd == "on" or cmd == "off" then
         db.enabled = (cmd == "on")
         UpdateAll()
+        if RefreshPanel then RefreshPanel() end
         ShowHelp()
     elseif cmd == "tamaño" or cmd == "tamano" or cmd == "size" then
         local n = tonumber(arg)
-        if n and n >= 12 and n <= 48 then
+        if n and n >= SIZE_MIN and n <= SIZE_MAX then
             db.size = math.floor(n)
             UpdateAll()
+            if RefreshPanel then RefreshPanel() end
             Print("tamaño: " .. db.size)
         else
-            Print("indica un tamaño entre 12 y 48, por ejemplo /kqp tamaño 24")
+            Print(("indica un tamaño entre %d y %d, por ejemplo /kqp tamaño 16"):format(SIZE_MIN, SIZE_MAX))
         end
     elseif cmd == "posición" or cmd == "posicion" or cmd == "pos" then
         local a = ANCHORS[arg]
         if a then
-            db.anchor = a
+            db.anchor, db.x, db.y = a, 0, 0
             UpdateAll()
+            if RefreshPanel then RefreshPanel() end
             Print("posición: " .. arg)
         else
-            Print("usa: /kqp posición izquierda | derecha | arriba")
+            Print("usa: /kqp posición izquierda | derecha | arriba | abajo | centro")
         end
     elseif cmd == "completas" then
         db.showComplete = not db.showComplete
         UpdateAll()
+        if RefreshPanel then RefreshPanel() end
         Print("marcar misiones completas: " .. (db.showComplete and "sí" or "no"))
     elseif cmd == "debug" then
         ScanQuestLog()
-        local nTitles = 0
+        local nTitles, nKill, nItem = 0, 0, 0
         for _ in pairs(questTitles) do nTitles = nTitles + 1 end
-        Print(("misiones en el diario: %d · objetivos de matar: %d · placas visibles: %d"):format(
-            nTitles, #killTargets, #C_NamePlate.GetNamePlates()))
+        for _, o in ipairs(objectives) do
+            if o.kind == "kill" then nKill = nKill + 1 elseif o.kind == "item" then nItem = nItem + 1 end
+        end
+        Print(("misiones: %d · objetivos de matar: %d · de objetos: %d · placas visibles: %d"):format(
+            nTitles, nKill, nItem, #C_NamePlate.GetNamePlates()))
         if UnitExists("target") then
-            local f1, p1 = MatchTooltip("target")
-            local f2, p2 = MatchKillTargets(UnitName("target") or "")
-            Print(("objetivo '%s': tooltip=%s%s · objetivo de matar=%s%s · resultado=%s"):format(
-                UnitName("target") or "?",
-                f1 and "sí" or "no", f1 and (p1 and " (pendiente)" or " (completo)") or "",
-                f2 and "sí" or "no", f2 and (p2 and " (pendiente)" or " (completo)") or "",
-                tostring(Evaluate("target"))))
+            local fromTip, fromLog = {}, {}
+            MatchTooltip("target", fromTip)
+            MatchKillTargets(UnitName("target") or "", fromLog)
+            Print(("objetivo '%s': tooltip=%s · objetivo de matar=%s · resultado=%s"):format(
+                UnitName("target") or "?", Describe(fromTip), Describe(fromLog), Describe(Evaluate("target"))))
+            for i, line in ipairs(TooltipLines("target")) do
+                if i > 1 and line then
+                    print("   ", line, QuestTitleOf(line) and "|cff33ff33<- misión|r" or "")
+                end
+            end
         else
             Print("selecciona una unidad para ver por qué se marca o no")
         end
         if lastError then Print("|cffff3333último error:|r " .. lastError) end
+        if panelError then Print("|cffff3333error del panel:|r " .. panelError) end
     else
         ShowHelp()
     end

@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: KovSuite |cff33ff99Quest Plates|r
-## Notes: Muestra un icono de misión sobre las placas de nombre de las unidades relacionadas con tus misiones activas. /kqp
+## Notes: Icono de misión con el progreso ("4/6") junto a la barra de vida de las unidades relacionadas con tus misiones: espada si hay que matarlas, saco si sueltan un objeto. /kqp
 ## Author: Kovutech
 ## Version: @project-version@
 ## Dependencies: KovSuite_Core
