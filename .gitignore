@@ -10,3 +10,6 @@ Thumbs.db
 
 # Capturas de pantalla
 Captura de pantalla*.png
+
+# Instrucciones locales de Claude (no se publican)
+CLAUDE.md
