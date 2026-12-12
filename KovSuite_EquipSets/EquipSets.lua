@@ -1,6 +1,9 @@
 -- KovSuite - Equip Sets
 -- Marca con el icono de su conjunto (gestor de equipo) las piezas que pertenecen a uno.
 -- Bolsas normales, banco, Baganator, ventana de personaje y tooltip.
+-- El traslado de conjuntos entre banco y bolsas está en BankMover.lua.
+
+local _, ns = ...
 
 local DEFAULTS = {
     enabled   = true,
@@ -9,11 +12,14 @@ local DEFAULTS = {
     bank      = true,  -- banco
     character = true,  -- ventana de personaje
     tooltip   = true,  -- iconos/línea en el tooltip
+    mover     = true,  -- ventana de traslado junto al banco (BankMover.lua)
+    -- moverPos = { punto, puntoRelativo, x, y } si se ha movido la ventana a mano
 }
 local Module = KovSuite:RegisterModule("EquipSets", DEFAULTS)
 local function DB() return Module.db or DEFAULTS end
 
 local PREFIX = "|cff33ff99KES|r"
+ns.Module, ns.DB, ns.PREFIX = Module, DB, PREFIX
 -- Icono para las piezas que están en varios conjuntos a la vez
 local ICON_MULTI = "Interface\\PaperDollInfoFrame\\UI-EquipmentManager-Toggle"
 local ICON_UNKNOWN = "Interface\\Icons\\INV_Misc_QuestionMark"
@@ -497,17 +503,19 @@ local TOGGLES = {
     banco = "bank", bank = "bank",
     personaje = "character", character = "character",
     tooltip = "tooltip",
+    traslado = "mover", mover = "mover",
 }
-local TOGGLE_NAMES = { bags = "bolsas", bank = "banco", character = "personaje", tooltip = "tooltip" }
+local TOGGLE_NAMES = { bags = "bolsas", bank = "banco", character = "personaje", tooltip = "tooltip",
+                       mover = "ventana de traslado en el banco" }
 
 local function OnOff(v) return v and "|cff33ff33sí|r" or "|cffff3333no|r" end
 
 local function PrintStatus()
     local db = DB()
-    print(("%s %s · tamaño %d · bolsas %s · banco %s · personaje %s · tooltip %s"):format(
+    print(("%s %s · tamaño %d · bolsas %s · banco %s · personaje %s · tooltip %s · traslado %s"):format(
         PREFIX, db.enabled and "|cff33ff33activo|r" or "|cffff3333desactivado|r", db.size,
-        OnOff(db.bags), OnOff(db.bank), OnOff(db.character), OnOff(db.tooltip)))
-    print(PREFIX .. " /kes on|off · /kes tamaño <8-32> · /kes bolsas|banco|personaje|tooltip · /kes debug · /kes ranuras [n]")
+        OnOff(db.bags), OnOff(db.bank), OnOff(db.character), OnOff(db.tooltip), OnOff(db.mover)))
+    print(PREFIX .. " /kes on|off · /kes tamaño <8-32> · /kes bolsas|banco|personaje|tooltip|traslado · /kes recolocar · /kes debug · /kes ranuras [n]")
 end
 
 SLASH_KOVSUITEES1 = "/kes"
@@ -527,6 +535,12 @@ SlashCmdList.KOVSUITEES = function(msg)
         local key = TOGGLES[cmd]
         db[key] = not db[key]
         print(("%s %s: %s"):format(PREFIX, TOGGLE_NAMES[key], OnOff(db[key])))
+        if key == "mover" and ns.UpdateMover then ns.UpdateMover() end
+    elseif cmd == "recolocar" or cmd == "reset" then
+        db.moverPos = nil
+        if ns.UpdateMover then ns.UpdateMover(true) end
+        print(PREFIX .. " la ventana de traslado vuelve a su sitio junto al banco")
+        return
     elseif cmd == "ranuras" or cmd == "slots" then
         -- Diagnóstico por ranura equipada: valor en bruto del juego y su lectura
         pcall(Rebuild)

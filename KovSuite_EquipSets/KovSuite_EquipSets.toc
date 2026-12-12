@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: KovSuite |cff33ff99Equip Sets|r
-## Notes: Muestra el icono de su conjunto del gestor de equipo en las piezas que pertenecen a uno (bolsas, banco, Baganator, ventana de personaje y tooltip). /kes
+## Notes: Muestra el icono de su conjunto del gestor de equipo en las piezas que pertenecen a uno (bolsas, banco, Baganator, ventana de personaje y tooltip). Ventana junto al banco para trasladar conjuntos entre banco y bolsas. /kes
 ## Author: Kovutech
 ## Version: @project-version@
 ## Dependencies: KovSuite_Core
@@ -8,3 +8,4 @@
 ## Category: KovSuite
 
 EquipSets.lua
+BankMover.lua
