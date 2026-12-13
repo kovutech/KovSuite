@@ -1,6 +1,6 @@
 # Changelog
 
-## [Sin publicar]
+## [0.2.0]
 - Nuevo módulo KovSuite_QuestGold: `/kqg` muestra en el chat el dinero que darían todas las misiones del diario, cuánto dan las misiones completadas y cuánto las pendientes y, si alguna lo pide, cuánto hay que pagar. `/kqg detalle` lo desglosa por misión.
 
 ## [0.1.0]
