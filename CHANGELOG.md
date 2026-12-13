@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Sin publicar]
+- Nuevo módulo KovSuite_QuestGold: `/kqg` muestra en el chat el dinero que darían todas las misiones del diario, cuánto dan las misiones completadas y cuánto las pendientes y, si alguna lo pide, cuánto hay que pagar. `/kqg detalle` lo desglosa por misión.
+
+## [0.1.0]
 - Estructura inicial de la suite y módulo KovSuite_Core.
 - Nuevo módulo KovSuite_QuestHighlight (antes KovQuestItems 2.3 / KovQuestHighlight 2.4). Conserva la configuración en KovQuestItemsDB.
 - Nuevo módulo KovSuite_QuestPlates: icono de misión en las placas de nombre (implementación propia).

@@ -15,6 +15,7 @@ desactivar por separado en la lista de addons del juego. Todos dependen de
 | KovSuite_QuestPlates | Icono de misión con el progreso ("4/6") a la derecha de la placa de las unidades relacionadas con tus misiones: espada si hay que matarlas, saco si hay que conseguir un objeto. Panel de configuración con arrastrar y soltar (`/kqp config`). Comando `/kqp` |
 | KovSuite_AuctionGSI | Columnas "GSI" (mejora frente a lo equipado) y "Ratio" (GSI por oro) ordenables en la casa de subastas, calculadas al pulsar "Comparar". **Requiere GearSetImprover.** Comando `/kag` |
 | KovSuite_EquipSets | Icono del conjunto del gestor de equipo en la esquina inferior derecha de las piezas que pertenecen a uno (bolsas, banco, Baganator, ventana de personaje y tooltip), y ventana junto al banco para trasladar conjuntos entre banco y bolsas. Comando `/kes` |
+| KovSuite_QuestGold | Suma en el chat el dinero que darían las misiones del diario separando completadas y pendientes (`/kqg detalle` lo desglosa por misión). Comando `/kqg` |
 
 ## Desarrollo
 

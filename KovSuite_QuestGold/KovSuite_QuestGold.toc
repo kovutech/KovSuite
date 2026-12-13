@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: KovSuite |cff33ff99Quest Gold|r
+## Notes: Suma el dinero que darían como recompensa las misiones de tu diario. /kqg
+## Author: Kovutech
+## Version: @project-version@
+## Dependencies: KovSuite_Core
+## Category: KovSuite
+
+QuestGold.lua
