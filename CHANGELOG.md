@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.2.1-beta1]
+- KovSuite_AuctionGSI: corrige el error "ADDON_ACTION_FORBIDDEN" al usar objetos de las bolsas (p. ej. la piedra de hogar) después de visitar la casa de subastas. Las columnas GSI y Ratio ya no se meten en la tabla de Blizzard, que quedaba contaminada (taint): ahora van en una franja propia a la derecha de los resultados, con sus cabeceras para ordenar.
+
 ## [0.2.0]
 - Nuevo módulo KovSuite_QuestGold: `/kqg` muestra en el chat el dinero que darían todas las misiones del diario, cuánto dan las misiones completadas y cuánto las pendientes y, si alguna lo pide, cuánto hay que pagar. `/kqg detalle` lo desglosa por misión.
 

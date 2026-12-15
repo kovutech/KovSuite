@@ -1,6 +1,6 @@
 -- ============================================================
 -- KovSuite - Auction GSI (antes GSI Auction Column v0.4) - casa de subastas moderna
--- Añade una columna "GSI" a la tabla de resultados de Comprar con la mejora
+-- Muestra una columna "GSI" junto a los resultados de Comprar con la mejora
 -- (verde) o empeoramiento (rojo) frente a lo equipado, calculada por
 -- GearSetImprover. La cabecera ordena en el cliente TODOS los resultados ya
 -- cargados (la AH solo sabe ordenar por sus propias columnas).
@@ -209,8 +209,8 @@ end
 -- Estado de la columna y del orden
 -- ------------------------------------------------------------
 local itemList                    -- AuctionHouseFrame.BrowseResultsFrame.ItemList
-local myTB, myCol, myHeader       -- tabla, columna y cabecera de la última maquetación
-local myRatioCol, myRatioHeader   -- columna y cabecera Ratio de la última maquetación
+local cols, strip                 -- franja propia con las columnas GSI y Ratio
+local gsiHeader, ratioHeader      -- sus cabeceras
 local sortActive, sortKind, sortDesc = false, "gsi", true -- sortKind: "gsi" | "ratio"
 local lastResort = 0
 
@@ -231,29 +231,19 @@ local function SetArrow(h, on)
     if not (h and h.Arrow) then return end
     if on then
         h.Arrow:Show()
-        if sortDesc then h.Arrow:SetTexCoord(0, 1, 1, 0) else h.Arrow:SetTexCoord(0, 1, 0, 1) end
+        if sortDesc then h.Arrow:SetTexCoord(0, 0.5625, 0, 1) else h.Arrow:SetTexCoord(0, 0.5625, 1, 0) end
     else
         h.Arrow:Hide()
     end
 end
 
 local function UpdateArrow()
-    SetArrow(myHeader, sortActive and sortKind == "gsi")
-    SetArrow(myRatioHeader, sortActive and sortKind == "ratio")
+    SetArrow(gsiHeader, sortActive and sortKind == "gsi")
+    SetArrow(ratioHeader, sortActive and sortKind == "ratio")
 end
 
-local function RefreshCol(col)
-    if not (myTB and col and myTB.rows) then return end
-    for _, row in ipairs(myTB.rows) do
-        local cell = col.cells and col.cells[row]
-        if cell and cell.Populate and cell.rowData then cell:Populate(cell.rowData) end
-    end
-end
-
-local function RefreshCells()
-    RefreshCol(myCol)
-    RefreshCol(myRatioCol)
-end
+-- Repinta las celdas de la franja (se define al crearla, más abajo)
+local RefreshCells = function() end
 
 local function SortResults()
     if not comparing then return end -- sin valores no hay nada que ordenar
@@ -310,7 +300,11 @@ local function CreateProgress()
     local ok, p = pcall(CreateFrame, "Frame", "KovSuiteAGPanel", ahf, "BackdropTemplate")
     if not ok then p = CreateFrame("Frame", "KovSuiteAGPanel", ahf) end
     p:SetSize(190, 110)
-    p:SetPoint("TOPLEFT", ahf, "TOPRIGHT", 4, -30)
+    if cols then
+        p:SetPoint("TOPLEFT", cols, "TOPRIGHT", 2, 0)
+    else
+        p:SetPoint("TOPLEFT", ahf, "TOPRIGHT", 4, -30)
+    end
     p:SetFrameStrata(ahf:GetFrameStrata())
     if p.SetBackdrop then
         p:SetBackdrop({
@@ -541,130 +535,174 @@ local function OnHeaderClick(kind)
 end
 
 -- ------------------------------------------------------------
--- Celdas de la columna (grupo de marcos propio, sin XML)
+-- Columnas GSI y Ratio en una franja propia, a la derecha de los resultados.
+-- No se toca la tabla de Blizzard: añadirle columnas o sustituir sus métodos
+-- contamina (taint) la casa de subastas y las bolsas que abre, y luego el juego
+-- bloquea el clic derecho en las bolsas (p. ej. la piedra de hogar).
+-- Las celdas se colocan a la altura de cada fila visible en cada fotograma.
 -- ------------------------------------------------------------
-local CellMixin = {}
--- La fila de Blizzard llama estos dos métodos en todas sus celdas al pasar el ratón
-function CellMixin:OnLineEnter() end
-function CellMixin:OnLineLeave() end
-function CellMixin:Populate(rowData)
-    if not comparing then self.Text:SetText(""); return end
-    local link = ItemLinkFor(rowData)
-    self.Text:SetText(link and FormatRating(Rate(link)) or "")
+local COL_GSI_W, COL_RATIO_W, PAD, HEADER_H = 58, 62, 6, 19
+local STRIP_W = PAD + COL_GSI_W + PAD + COL_RATIO_W + PAD
+local cells = {}
+
+local function NewCell(i)
+    local f = CreateFrame("Frame", nil, strip)
+    f.GSI = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    f.GSI:SetPoint("LEFT", PAD, 0)
+    f.GSI:SetWidth(COL_GSI_W)
+    f.GSI:SetJustifyH("RIGHT")
+    f.Ratio = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    f.Ratio:SetPoint("LEFT", f.GSI, "RIGHT", PAD, 0)
+    f.Ratio:SetWidth(COL_RATIO_W)
+    f.Ratio:SetJustifyH("RIGHT")
+    f.Highlight = f:CreateTexture(nil, "BACKGROUND")
+    f.Highlight:SetAllPoints()
+    f.Highlight:SetColorTexture(1, 1, 1, 0.08)
+    cells[i] = f
+    return f
 end
 
-local RatioCellMixin = {}
-function RatioCellMixin:OnLineEnter() end
-function RatioCellMixin:OnLineLeave() end
-function RatioCellMixin:Populate(rowData)
-    local fs = self.Text
+local function FillCell(f, rowData)
     local link = comparing and ItemLinkFor(rowData)
-    if not link then fs:SetText(""); return end
+    if not link then f.GSI:SetText(""); f.Ratio:SetText(""); return end
     local rt = Rate(link)
+    f.GSI:SetText(FormatRating(rt))
     if rt == nil then
-        fs:SetText("…"); fs:SetTextColor(0.53, 0.53, 0.53)
+        f.Ratio:SetText("…"); f.Ratio:SetTextColor(0.53, 0.53, 0.53)
         return
     end
     local v = RatioOf(rowData, rt)
-    if not v then fs:SetText(""); return end
+    if not v then f.Ratio:SetText(""); return end
     if statsDirty then ComputeStats() end
     local r, g, b = GradientRGB(Quality(v))
-    fs:SetText(FormatRatioNumber(v))
-    fs:SetTextColor(r, g, b)
+    f.Ratio:SetText(FormatRatioNumber(v))
+    f.Ratio:SetTextColor(r, g, b)
 end
 
-local function MakeCellPool(cellMixin)
-    local pool = CreateFramePool("FRAME", UIParent)
-    local origAcquire = pool.Acquire
-    pool.Acquire = function(self, ...)
-        local f, isNew = origAcquire(self, ...)
-        if not f.gsiCell then
-            f.gsiCell = true
-            if _G.TableBuilderCellMixin then Mixin(f, _G.TableBuilderCellMixin) end
-            Mixin(f, cellMixin or CellMixin)
-            f.Text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-            f.Text:SetPoint("LEFT", 0, 0)
-            f.Text:SetPoint("RIGHT", -4, 0)
-            f.Text:SetJustifyH("RIGHT")
+-- Datos de la fila (solo lectura de lo que ya ha puesto Blizzard)
+local function RowDataOf(row)
+    if type(row.rowData) == "table" then return row.rowData end
+    if row.GetElementData then
+        local ok, ed = pcall(row.GetElementData, row)
+        if ok then
+            if type(ed) == "table" and ed.itemKey then return ed end
+            local res = browse and browse.browseResults
+            if type(ed) == "number" and res then return res[ed] end
         end
-        return f, isNew
     end
-    return pool
 end
 
--- Añade la columna a una tabla recién maquetada
-local function AddColumn(tb)
-    local owner = browse
-    local ok, col = pcall(tb.AddUnsortableFixedWidthColumn, tb, owner, 0, 58, 0, 6, "GSI",
-        "AuctionHouseTableCellQuantityTemplate")
-    if not ok or not col then return end
-    col.pool = MakeCellPool(CellMixin)
-
-    -- colocarla antes de "Disponible" y la estrella de favoritos
-    local cols = tb.columns
-    if type(cols) == "table" and #cols >= 4 and cols[#cols] == col then
-        table.remove(cols)
-        table.insert(cols, #cols - 1, col)
+local function ForEachRow(fn)
+    local sb = itemList and itemList.ScrollBox
+    if sb and sb.ForEachFrame then
+        pcall(sb.ForEachFrame, sb, fn)
+        return
     end
+    local sf = itemList and itemList.ScrollFrame
+    if sf and type(sf.buttons) == "table" then
+        for _, row in ipairs(sf.buttons) do fn(row) end
+    end
+end
 
-    myTB, myCol, myRatioCol, myRatioHeader = tb, col, nil, nil
-    local h = col.GetHeaderFrame and col:GetHeaderFrame()
-    myHeader = h
-    if h then
-        h:SetEnabled(true)
-        h:SetScript("OnClick", function() OnHeaderClick("gsi") end)
-        h:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetText("Mejora GSI frente a lo equipado")
-            GameTooltip:AddLine("Clic: ordenar de mayor a menor, luego de menor a mayor, luego quitar.", 1, 1, 1, true)
-            GameTooltip:AddLine("Ordena todos los resultados ya cargados.", 1, 0.82, 0, true)
-            GameTooltip:Show()
+-- Coloca y rellena las celdas de las filas visibles
+local function UpdateStrip()
+    if not (cols and strip and cols:IsVisible()) then return end
+    local top = strip:GetTop()
+    local used = 0
+    if top then
+        ForEachRow(function(row)
+            if not row:IsVisible() then return end
+            local rd = RowDataOf(row)
+            local rtop, h = row:GetTop(), row:GetHeight()
+            if not (rd and rtop and h and h > 0) then return end
+            used = used + 1
+            local f = cells[used] or NewCell(used)
+            f:ClearAllPoints()
+            f:SetPoint("TOPLEFT", strip, "TOPLEFT", 0, rtop - top)
+            f:SetSize(STRIP_W, h)
+            FillCell(f, rd)
+            f.Highlight:SetShown(row:IsMouseOver())
+            f:Show()
         end)
-        h:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        UpdateArrow()
     end
-
-    -- columna Ratio, justo a la derecha de GSI
-    local okR, rcol = pcall(tb.AddUnsortableFixedWidthColumn, tb, owner, 0, 62, 0, 6, "Ratio",
-        "AuctionHouseTableCellQuantityTemplate")
-    if okR and rcol then
-        rcol.pool = MakeCellPool(RatioCellMixin)
-        local cs = tb.columns
-        if type(cs) == "table" and cs[#cs] == rcol then
-            table.remove(cs)
-            local at
-            for i, c in ipairs(cs) do if c == col then at = i break end end
-            table.insert(cs, (at or (#cs - 1)) + 1, rcol)
-        end
-        myRatioCol = rcol
-        local rh = rcol.GetHeaderFrame and rcol:GetHeaderFrame()
-        myRatioHeader = rh
-        if rh then
-            rh:SetEnabled(true)
-            rh:SetScript("OnClick", function() OnHeaderClick("ratio") end)
-            rh:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:SetText("Ratio GSI / precio")
-                GameTooltip:AddLine("Puntos de GSI por cada oro (precio convertido a oro). Mayor es mejor.", 1, 1, 1, true)
-                GameTooltip:AddLine("Verde = mejor ratio, rojo = peor, respecto a los resultados cargados.", 1, 0.82, 0, true)
-                GameTooltip:AddLine("Clic: ordenar de mayor a menor, luego de menor a mayor, luego quitar.", 1, 1, 1, true)
-                GameTooltip:Show()
-            end)
-            rh:SetScript("OnLeave", function() GameTooltip:Hide() end)
-            UpdateArrow()
-        end
-    end
+    for i = used + 1, #cells do cells[i]:Hide() end
 end
 
-local wrapped = setmetatable({}, { __mode = "k" })
-local function WrapLayout(fn)
-    if type(fn) ~= "function" or wrapped[fn] then return fn end
-    local function layout(tb)
-        fn(tb)
-        AddColumn(tb)
+RefreshCells = UpdateStrip
+
+local function MakeHeader(parent, text, width, kind, title, lines)
+    local h = CreateFrame("Button", nil, parent)
+    h:SetSize(width, HEADER_H)
+    h.Text = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    h.Text:SetPoint("RIGHT", -2, 0)
+    h.Text:SetText(text)
+    h.Arrow = h:CreateTexture(nil, "OVERLAY")
+    h.Arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+    h.Arrow:SetSize(9, 8)
+    h.Arrow:SetPoint("RIGHT", h.Text, "LEFT", -3, 0)
+    h.Arrow:Hide()
+    h:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    h:SetScript("OnClick", function() OnHeaderClick(kind) end)
+    h:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(title)
+        for _, l in ipairs(lines) do GameTooltip:AddLine(l[1], l[2], l[3], l[4], true) end
+        GameTooltip:Show()
+    end)
+    h:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return h
+end
+
+-- Franja con cabeceras, hija de la pestaña Comprar (se oculta con ella)
+local function CreateColumns()
+    local ahf = _G.AuctionHouseFrame
+    local sb = itemList and (itemList.ScrollBox or itemList.ScrollFrame)
+    if cols or not (ahf and browse and sb) then return end
+
+    local ok, c = pcall(CreateFrame, "Frame", "KovSuiteAGColumns", browse, "BackdropTemplate")
+    if not ok then c = CreateFrame("Frame", "KovSuiteAGColumns", browse) end
+    c:SetWidth(STRIP_W + 8)
+    if c.SetBackdrop then
+        c:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 14,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        c:SetBackdropColor(0, 0, 0, 0.85)
     end
-    wrapped[layout] = true
-    return layout
+
+    -- pegada al borde derecho de la casa de subastas, a la altura de las filas
+    local function Place()
+        local ar, sr = ahf:GetRight(), sb:GetRight()
+        local dx = (ar and sr) and (ar - sr + 2) or 24
+        c:ClearAllPoints()
+        c:SetPoint("TOPLEFT", sb, "TOPRIGHT", dx, HEADER_H + 6)
+        c:SetPoint("BOTTOMLEFT", sb, "BOTTOMRIGHT", dx, -4)
+    end
+    Place()
+
+    local s = CreateFrame("Frame", nil, c)
+    s:SetPoint("TOPLEFT", c, "TOPLEFT", 4, -(HEADER_H + 6))
+    s:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", -4, 4)
+    s:SetClipsChildren(true)
+    strip, cols = s, c
+
+    gsiHeader = MakeHeader(c, "GSI", COL_GSI_W, "gsi", "Mejora GSI frente a lo equipado", {
+        { "Clic: ordenar de mayor a menor, luego de menor a mayor, luego quitar.", 1, 1, 1 },
+        { "Ordena todos los resultados ya cargados.", 1, 0.82, 0 },
+    })
+    gsiHeader:SetPoint("BOTTOMLEFT", s, "TOPLEFT", PAD, 2)
+    ratioHeader = MakeHeader(c, "Ratio", COL_RATIO_W, "ratio", "Ratio GSI / precio", {
+        { "Puntos de GSI por cada oro (precio convertido a oro). Mayor es mejor.", 1, 1, 1 },
+        { "Verde = mejor ratio, rojo = peor, respecto a los resultados cargados.", 1, 0.82, 0 },
+        { "Clic: ordenar de mayor a menor, luego de menor a mayor, luego quitar.", 1, 1, 1 },
+    })
+    ratioHeader:SetPoint("LEFT", gsiHeader, "RIGHT", PAD, 0)
+    UpdateArrow()
+
+    c:SetScript("OnShow", Place)
+    c:SetScript("OnUpdate", UpdateStrip)
 end
 
 -- ------------------------------------------------------------
@@ -677,18 +715,12 @@ local function Install()
     local ahf = _G.AuctionHouseFrame
     local bf = ahf and ahf.BrowseResultsFrame
     local il = bf and bf.ItemList
-    if not (il and il.SetTableBuilderLayout) then return end
+    if not il then return end
     installed = true
     browse, itemList = bf, il
     LoadSort()
+    pcall(CreateColumns)
     pcall(CreateProgress)
-
-    -- toda maquetación futura de la tabla incluirá la columna
-    local origSet = il.SetTableBuilderLayout
-    il.SetTableBuilderLayout = function(self, fn) return origSet(self, WrapLayout(fn)) end
-    if il.tableBuilderLayoutFunction then
-        il:SetTableBuilderLayout(il.tableBuilderLayoutFunction) -- maquetar ya con la columna
-    end
 
     -- cada búsqueda nueva, la haga quien la haga (Blizzard, Auctionator...), apaga el cálculo
     if C_AuctionHouse and C_AuctionHouse.SendBrowseQuery then
@@ -756,9 +788,7 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         Print("AuctionHouseFrame: " .. tostring(_G.AuctionHouseFrame ~= nil))
         Print("BrowseResultsFrame: " .. tostring(browse ~= nil))
         Print("ItemList: " .. tostring(itemList ~= nil))
-        Print("Maquetación propia: " .. tostring(itemList and itemList.tableBuilderLayoutFunction ~= nil and wrapped[itemList.tableBuilderLayoutFunction] == true))
-        Print("Columna creada: " .. tostring(myCol ~= nil) .. " | cabecera: " .. tostring(myHeader ~= nil))
-        Print("Columna Ratio creada: " .. tostring(myRatioCol ~= nil))
+        Print("Columnas creadas: " .. tostring(cols ~= nil) .. " | ScrollBox: " .. tostring(itemList and itemList.ScrollBox ~= nil))
         Print("Resultados cargados: " .. tostring(browse and browse.browseResults and #browse.browseResults or "n/d"))
         Print("Comparando: " .. tostring(comparing))
         Print("Cálculos en cola: " .. #queue)
