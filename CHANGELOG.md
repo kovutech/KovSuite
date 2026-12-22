@@ -1,10 +1,8 @@
 # Changelog
 
-## [0.2.1-beta2]
+## [0.2.1]
 - KovSuite_AuctionGSI: botones "Mejor arma" y "Mejor armadura" en la ventana de cálculo GSI. Buscan lo que puedes llevar con nivel requerido entre el tuyo y 5 menos, lo comparan y lo ordenan por GSI, con el mejor arriba. `/kag rango <n>` cambia cuántos niveles por debajo se incluyen.
 - KovSuite_AuctionGSI: ventana de cálculo GSI reorganizada y fondos casi opacos en la ventana y en la franja GSI/Ratio, para que no se transparente lo que hay detrás.
-
-## [0.2.1-beta1]
 - KovSuite_AuctionGSI: corrige el error "ADDON_ACTION_FORBIDDEN" al usar objetos de las bolsas (p. ej. la piedra de hogar) después de visitar la casa de subastas. Las columnas GSI y Ratio ya no se meten en la tabla de Blizzard, que quedaba contaminada (taint): ahora van en una franja propia a la derecha de los resultados, con sus cabeceras para ordenar.
 
 ## [0.2.0]
