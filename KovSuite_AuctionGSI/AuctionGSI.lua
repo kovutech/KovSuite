@@ -16,11 +16,18 @@
 local DEFAULTS = {
     percent = false,
     autoLoad = true,
+    -- "Mejor arma" / "Mejor armadura": niveles por debajo del tuyo que se incluyen
+    levelRange = 5,
     -- última ordenación propia elegida (se recupera al abrir la AH y en cada búsqueda)
     sortActive = false, sortKind = "gsi", sortDesc = true,
 }
 local Module = KovSuite:RegisterModule("AuctionGSI", DEFAULTS)
 local function DB() return Module.db or DEFAULTS end
+local MAX_LEVEL_RANGE = 20
+local function LevelRange()
+    local n = tonumber(DB().levelRange) or DEFAULTS.levelRange
+    return math.max(0, math.min(MAX_LEVEL_RANGE, math.floor(n)))
+end
 
 local PREFIX = "|cff33ff99KovSuite AuctionGSI|r "
 local function Print(msg) DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg)) end
@@ -281,7 +288,7 @@ end
 -- Barra de progreso del cálculo (con contador "hechos/total" debajo)
 -- ------------------------------------------------------------
 local panel, progress
-local StartCompare -- definida más abajo
+local StartCompare, SearchBest -- definidas más abajo
 
 -- ¿El servidor ya ha enviado todos los resultados de la búsqueda?
 local function HasFullResults()
@@ -299,7 +306,7 @@ local function CreateProgress()
 
     local ok, p = pcall(CreateFrame, "Frame", "KovSuiteAGPanel", ahf, "BackdropTemplate")
     if not ok then p = CreateFrame("Frame", "KovSuiteAGPanel", ahf) end
-    p:SetSize(190, 110)
+    p:SetSize(230, 156)
     if cols then
         p:SetPoint("TOPLEFT", cols, "TOPRIGHT", 2, 0)
     else
@@ -313,11 +320,11 @@ local function CreateProgress()
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
         })
-        p:SetBackdropColor(0, 0, 0, 0.85)
+        p:SetBackdropColor(0.04, 0.04, 0.05, 0.97)
     else
         local bg = p:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
-        bg:SetColorTexture(0, 0, 0, 0.85)
+        bg:SetColorTexture(0.04, 0.04, 0.05, 0.97)
     end
 
     p.Title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -327,11 +334,11 @@ local function CreateProgress()
     -- Conjunto con el que compara GSI
     p.SetName = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     p.SetName:SetPoint("TOP", p.Title, "BOTTOM", 0, -3)
-    p.SetName:SetWidth(176)
+    p.SetName:SetWidth(216)
     p.SetName:SetWordWrap(false)
 
     local bar = CreateFrame("StatusBar", nil, p)
-    bar:SetSize(166, 10)
+    bar:SetSize(206, 10)
     bar:SetPoint("TOP", p.SetName, "BOTTOM", 0, -6)
     bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     bar:SetMinMaxValues(0, 1)
@@ -345,8 +352,8 @@ local function CreateProgress()
     bar.Count:SetPoint("TOP", bar, "BOTTOM", 0, -4)
 
     local btn = CreateFrame("Button", "KovSuiteAGCompareButton", p, "UIPanelButtonTemplate")
-    btn:SetSize(110, 22)
-    btn:SetPoint("BOTTOM", 0, 8)
+    btn:SetSize(212, 22)
+    btn:SetPoint("TOP", bar.Count, "BOTTOM", 0, -6)
     btn:SetText("Comparar")
     btn:SetScript("OnClick", function() StartCompare() end)
     btn:SetScript("OnEnter", function(self)
@@ -358,6 +365,43 @@ local function CreateProgress()
     end)
     btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     p.CompareButton = btn
+
+    -- Buscar lo mejor que puedes llevar: de tu nivel hasta LevelRange() por debajo
+    local function BestButton(name, text, kind, title, what)
+        local b = CreateFrame("Button", name, p, "UIPanelButtonTemplate")
+        b:SetSize(106, 22)
+        b:SetText(text)
+        b:SetScript("OnClick", function() SearchBest(kind) end)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(title)
+            GameTooltip:AddLine(("Busca %s que puedes llevar, de nivel requerido entre tu nivel y %d menos."):format(what, LevelRange()), 1, 1, 1, true)
+            GameTooltip:AddLine("Después compara todos los resultados y los ordena por GSI, el mejor arriba.", 1, 0.82, 0, true)
+            GameTooltip:AddLine("/kag rango <n> cambia cuántos niveles por debajo se incluyen.", 0.6, 0.6, 0.6, true)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        return b
+    end
+    -- rótulo de la sección con una línea a cada lado
+    p.BestLabel = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    p.BestLabel:SetPoint("CENTER", btn, "BOTTOM", 0, -14)
+    -- las dos líneas comparten la misma altura que el centro del rótulo
+    local function Line(edge, labelEdge, x)
+        local t = p:CreateTexture(nil, "ARTWORK")
+        t:SetColorTexture(1, 0.82, 0, 0.35)
+        t:SetHeight(1)
+        t:SetPoint(edge, btn, "BOTTOM" .. edge, 0, -14)
+        t:SetPoint(labelEdge, p.BestLabel, edge, x, 0)
+        return t
+    end
+    p.BestLineL = Line("LEFT", "RIGHT", -6)
+    p.BestLineR = Line("RIGHT", "LEFT", 6)
+
+    p.WeaponButton = BestButton("KovSuiteAGBestWeaponButton", "Mejor arma", "weapon", "Mejor arma", "armas")
+    p.WeaponButton:SetPoint("TOPRIGHT", btn, "BOTTOM", -2, -24)
+    p.ArmorButton = BestButton("KovSuiteAGBestArmorButton", "Mejor armadura", "armor", "Mejor armadura", "armaduras (también anillos, collares, capas…)")
+    p.ArmorButton:SetPoint("TOPLEFT", btn, "BOTTOM", 2, -24)
 
     p:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -418,6 +462,8 @@ end
 local function UpdateProgress()
     if not progress then return end
     panel.SetName:SetText(ComparedSetText())
+    local level = (UnitLevel and UnitLevel("player")) or 1
+    panel.BestLabel:SetText(("Buscar lo mejor · nivel %d–%d"):format(math.max(1, level - LevelRange()), level))
     if not comparing then
         progress:SetMinMaxValues(0, 1)
         progress:SetValue(0)
@@ -486,10 +532,14 @@ StartCompare = function()
     RequestMoreIfNeeded()
 end
 
+-- true tras pulsar "Mejor arma" / "Mejor armadura": al llegar los resultados se compara solo
+local autoCompare = false
+
 -- Búsqueda nueva o AH cerrada: se apaga el cálculo y se descarta lo pendiente
 -- (la caché se conserva: volver a comparar un objeto ya visto es instantáneo)
 local function StopCompare()
     comparing = false
+    autoCompare = false
     wipe(queue); wipe(queued); wipe(attempts)
     worker:Hide()
     statsDirty = true
@@ -505,6 +555,50 @@ local function ClearCache()
     if sortActive then SortResults() end
     RefreshCells()
     UpdateProgress()
+end
+
+-- Botones "Mejor arma" / "Mejor armadura": busca lo que puedes llevar con nivel
+-- requerido entre el tuyo y LevelRange() menos, y al llegar los resultados los compara y
+-- ordena por GSI. Se llama directamente a C_AuctionHouse.SendBrowseQuery (como
+-- Auctionator) y no a los métodos de AuctionHouseFrame, para no contaminarla.
+SearchBest = function(kind)
+    if not (browse and browse:IsVisible()) then return end
+    local AH = C_AuctionHouse
+    if not (AH and AH.SendBrowseQuery) then Print("esta versión del juego no permite buscar desde el addon") return end
+    if not (GSI_CompareEngine and GSI_CompareEngine.Compare) then
+        Print("hace falta GearSetImprover para saber qué es mejor")
+        return
+    end
+
+    local level = (UnitLevel and UnitLevel("player")) or 1
+    local F = (Enum and Enum.AuctionHouseFilter) or {}
+    local filters = {}
+    for _, k in ipairs({ "UsableOnly", "CommonQuality", "UncommonQuality", "RareQuality",
+                         "EpicQuality", "LegendaryQuality", "ArtifactQuality" }) do
+        if F[k] then filters[#filters + 1] = F[k] end
+    end
+    local IC = (Enum and Enum.ItemClass) or {}
+    local classID = (kind == "weapon") and (IC.Weapon or 2) or (IC.Armor or 4)
+    local SO = (Enum and Enum.AuctionHouseSortOrder) or {}
+
+    local query = {
+        searchString = "",
+        minLevel = math.max(1, level - LevelRange()),
+        maxLevel = level,
+        filters = filters,
+        itemClassFilters = { { classID = classID } },
+        sorts = { { sortOrder = SO.Price or 0, reverseSort = false } },
+    }
+    local ok, err = pcall(AH.SendBrowseQuery, query)
+    if not ok then Print("no se pudo buscar: " .. tostring(err)) return end
+
+    -- después de enviarla: el gancho de SendBrowseQuery acaba de apagarlo todo
+    autoCompare = true
+    sortActive, sortKind, sortDesc = true, "gsi", true
+    SaveSort()
+    UpdateArrow()
+    Print(("Buscando %s de nivel %d a %d que puedes llevar…"):format(
+        kind == "weapon" and "armas" or "armaduras", query.minLevel, query.maxLevel))
 end
 
 local function TurnSortOff()
@@ -669,7 +763,7 @@ local function CreateColumns()
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
         })
-        c:SetBackdropColor(0, 0, 0, 0.85)
+        c:SetBackdropColor(0.04, 0.04, 0.05, 0.97)
     end
 
     -- pegada al borde derecho de la casa de subastas, a la altura de las filas
@@ -733,6 +827,11 @@ local function Install()
     -- cada vez que llegan resultados, reaplicar el orden (solo tras pulsar Comparar)
     hooksecurefunc(bf, "UpdateBrowseResults", function()
         statsDirty = true
+        if autoCompare then
+            autoCompare = false
+            StartCompare()
+            return
+        end
         if not comparing then UpdateProgress() return end
         ComputeStats() -- encola el calculo de todos los resultados cargados
         if sortActive then SortResults() end
@@ -782,6 +881,16 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         db.autoLoad = not db.autoLoad
         Print("Al comparar, cargar todos los resultados sin hacer scroll: " .. (db.autoLoad and "sí" or "no"))
         RequestMoreIfNeeded()
+    elseif msg:match("^rango") then
+        local db = Module.db
+        if not db then Print("aún no se ha cargado la configuración") return end
+        local n = tonumber(msg:match("^rango%s+(%d+)"))
+        if n then
+            db.levelRange = math.max(0, math.min(MAX_LEVEL_RANGE, n))
+            pcall(UpdateProgress)
+        end
+        Print(("Mejor arma / armadura: de tu nivel a %d niveles menos (/kag rango <0-%d> para cambiarlo)"):format(
+            LevelRange(), MAX_LEVEL_RANGE))
     elseif msg == "debug" then
         Install()
         Print("Instalado: " .. tostring(installed))
@@ -810,6 +919,7 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
     else
         Print("/kag porcentaje - alterna diferencia numérica / porcentaje")
         Print("/kag cargar     - al comparar, cargar todos los resultados sin hacer scroll (sí/no)")
+        Print("/kag rango <n>  - Mejor arma / armadura: incluir hasta n niveles por debajo del tuyo (ahora " .. LevelRange() .. ")")
         Print("/kag debug      - estado del módulo (úsalo con la AH abierta)")
     end
 end
