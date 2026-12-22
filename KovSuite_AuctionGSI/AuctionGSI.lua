@@ -147,6 +147,45 @@ end
 -- ------------------------------------------------------------
 local browse                      -- AuctionHouseFrame.BrowseResultsFrame
 local statsDirty, statsList = true, {} -- valores de ratio ordenados (para el degradado)
+local bestRow = {}                -- [clave del objeto] = ranura: el de más GSI de su ranura (solo si mejora)
+
+-- Clave estable de una fila: el objeto que contiene, no su tabla. Volver al orden
+-- del servidor (GetBrowseResults) devuelve tablas nuevas para los mismos objetos.
+local function RowKey(rowData)
+    local k = rowData and rowData.itemKey
+    if not (k and k.itemID) then return nil end
+    return k.itemID .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0)
+end
+
+-- Ranura de un objeto (INVTYPE_*). Las variantes de una misma ranura se juntan.
+local SAME_SLOT = {
+    INVTYPE_ROBE = "INVTYPE_CHEST",
+    INVTYPE_RANGEDRIGHT = "INVTYPE_RANGED",
+}
+local GetItemInfoInstantFn = (C_Item and C_Item.GetItemInfoInstant) or _G.GetItemInfoInstant
+local slotCache = {}
+local function SlotOf(rowData)
+    local id = rowData and rowData.itemKey and rowData.itemKey.itemID
+    if not id then return nil end
+    local s = slotCache[id]
+    if s == nil then
+        s = false
+        if GetItemInfoInstantFn then
+            local ok, _, _, _, loc = pcall(GetItemInfoInstantFn, id)
+            if ok and type(loc) == "string" and loc ~= "" and loc ~= "INVTYPE_NON_EQUIP_IGNORE" then
+                s = SAME_SLOT[loc] or loc
+            end
+        end
+        slotCache[id] = s
+    end
+    return s or nil
+end
+
+-- Nombre legible de la ranura (texto del propio juego, ya traducido)
+local function SlotName(slot)
+    local n = slot and _G[slot]
+    return type(n) == "string" and n or tostring(slot)
+end
 
 local function RatioOf(rowData, rt)
     local price = rowData and rowData.minPrice
@@ -180,14 +219,29 @@ end
 local function ComputeStats()
     statsDirty = false
     wipe(statsList)
+    wipe(bestRow)
     local res = browse and browse.browseResults
     if not res then return end
+    local best = {} -- [ranura] = { row, delta, price }
     for _, r in ipairs(res) do
         local link = ItemLinkFor(r)
         if link then
-            local v = RatioOf(r, Rate(link))
+            local rt = Rate(link)
+            local v = RatioOf(r, rt)
             if v then statsList[#statsList + 1] = v end
+            -- el de más GSI de cada ranura; a igualdad, el más barato
+            local slot = type(rt) == "table" and rt.delta > 0.0001 and SlotOf(r)
+            if slot then
+                local b, price = best[slot], r.minPrice or math.huge
+                if not b or rt.delta > b[2] or (rt.delta == b[2] and price < b[3]) then
+                    best[slot] = { r, rt.delta, price }
+                end
+            end
         end
+    end
+    for slot, b in pairs(best) do
+        local key = RowKey(b[1])
+        if key then bestRow[key] = slot end
     end
     table.sort(statsList)
 end
@@ -315,7 +369,7 @@ local function CreateProgress()
     p:SetFrameStrata(ahf:GetFrameStrata())
     if p.SetBackdrop then
         p:SetBackdrop({
-            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            bgFile = "Interface\\Buttons\\WHITE8X8", -- color sólido: la textura de tooltip transparenta
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
@@ -330,6 +384,43 @@ local function CreateProgress()
     p.Title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     p.Title:SetPoint("TOP", 0, -8)
     p.Title:SetText("Cálculo GSI")
+
+    -- Botón de información (esquina superior derecha): la ayuda sale al pasar el ratón
+    local info = CreateFrame("Button", "KovSuiteAGInfoButton", p)
+    info:SetSize(18, 18)
+    info:SetPoint("TOPRIGHT", -6, -6)
+    info:SetNormalTexture("Interface\\Common\\help-i")
+    info:SetHighlightTexture("Interface\\Common\\help-i", "ADD")
+    if not info:GetNormalTexture() or not info:GetNormalTexture():GetTexture() then
+        -- sin icono en este cliente: una "?" de texto
+        info:SetNormalFontObject("GameFontNormalLarge")
+        info:SetText("?")
+    end
+    info:SetScript("OnEnter", function(self)
+        local T = GameTooltip
+        local function Head(text) T:AddLine(" "); T:AddLine(text, 1, 0.82, 0) end
+        local function Body(text) T:AddLine(text, 1, 1, 1, true) end
+        T:SetOwner(self, "ANCHOR_RIGHT")
+        T:SetText("Cálculo GSI: cómo funciona")
+        Body("Compara cada resultado de la casa de subastas con lo que llevas puesto, usando GearSetImprover y el conjunto que aparece bajo el título.")
+        Head("Comparar")
+        Body("Púlsalo después de hacer una búsqueda: calcula GSI y Ratio de todos los resultados, cargándolos sin que tengas que hacer scroll. Cada búsqueda nueva lo apaga, así que hay que volver a pulsarlo.")
+        Head("Mejor arma / Mejor armadura")
+        Body(("Buscan solo lo que puedes llevar, de tu nivel hasta %d niveles menos (/kag rango <n> para cambiarlo), y comparan solos: lo mejor queda arriba. Armadura incluye anillos, collares, capas y escudos."):format(LevelRange()))
+        Head("Columna GSI")
+        Body("Cuánto mejora (verde) o empeora (rojo) cada objeto frente a lo que llevas. /kag porcentaje lo muestra en %.")
+        Head("Columna Ratio")
+        Body("Puntos de GSI por cada oro que cuesta: cuanto mayor, mejor compra. Verde es el mejor ratio y rojo el peor, entre los resultados cargados. Solo sale en los objetos que mejoran.")
+        Head("Ordenar")
+        Body("Clic en la cabecera GSI o Ratio: de mayor a menor, luego de menor a mayor, y otro clic lo quita.")
+        Head("Objetos iluminados")
+        Body("La estrella y el fondo dorado marcan el objeto que más mejora GSI de cada ranura (peto, brazales, anillo, escudo, arma de una mano…). Si nada mejora una ranura, no se marca ninguno.")
+        Head("Barra de progreso")
+        Body("Resultados calculados / resultados cargados. Se pone verde cuando están todos cargados del servidor y calculados.")
+        T:Show()
+    end)
+    info:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    p.InfoButton = info
 
     -- Conjunto con el que compara GSI
     p.SetName = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -610,6 +701,7 @@ local function TurnSortOff()
         local ok, res = pcall(C_AuctionHouse.GetBrowseResults)
         if ok and type(res) == "table" then browse.browseResults = res end
     end
+    statsDirty = true -- filas nuevas: recalcular degradado y marcas
     if itemList and itemList.DirtyScrollFrame then itemList:DirtyScrollFrame() end
 end
 
@@ -649,6 +741,23 @@ local function NewCell(i)
     f.Ratio:SetPoint("LEFT", f.GSI, "RIGHT", PAD, 0)
     f.Ratio:SetWidth(COL_RATIO_W)
     f.Ratio:SetJustifyH("RIGHT")
+    -- marca del mejor de su ranura: fondo dorado y estrella a la izquierda
+    f.Best = f:CreateTexture(nil, "BORDER")
+    f.Best:SetAllPoints()
+    f.Best:SetColorTexture(1, 0.82, 0, 0.14)
+    f.Star = f:CreateTexture(nil, "OVERLAY")
+    f.Star:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+    f.Star:SetSize(12, 12)
+    f.Star:SetPoint("LEFT", 2, 0)
+    f:EnableMouse(true)
+    f:SetScript("OnEnter", function(self)
+        if not self.bestSlot then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Mejor de su tipo")
+        GameTooltip:AddLine(SlotName(self.bestSlot) .. ": el que más mejora GSI de los resultados cargados.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    f:SetScript("OnLeave", function() GameTooltip:Hide() end)
     f.Highlight = f:CreateTexture(nil, "BACKGROUND")
     f.Highlight:SetAllPoints()
     f.Highlight:SetColorTexture(1, 1, 1, 0.08)
@@ -656,9 +765,17 @@ local function NewCell(i)
     return f
 end
 
+local function SetBest(f, slot)
+    f.bestSlot = slot
+    f.Best:SetShown(slot ~= nil)
+    f.Star:SetShown(slot ~= nil)
+end
+
 local function FillCell(f, rowData)
     local link = comparing and ItemLinkFor(rowData)
-    if not link then f.GSI:SetText(""); f.Ratio:SetText(""); return end
+    if not link then f.GSI:SetText(""); f.Ratio:SetText(""); SetBest(f, nil); return end
+    if statsDirty then ComputeStats() end
+    SetBest(f, bestRow[RowKey(rowData)])
     local rt = Rate(link)
     f.GSI:SetText(FormatRating(rt))
     if rt == nil then
@@ -758,7 +875,7 @@ local function CreateColumns()
     c:SetWidth(STRIP_W + 8)
     if c.SetBackdrop then
         c:SetBackdrop({
-            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            bgFile = "Interface\\Buttons\\WHITE8X8", -- color sólido: la textura de tooltip transparenta
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true, tileSize = 16, edgeSize = 14,
             insets = { left = 3, right = 3, top = 3, bottom = 3 },
