@@ -44,13 +44,108 @@ worker:Hide()
 local WORK_MS = 3
 local OnRatingsChanged -- definida más abajo
 
+-- Modo en que GSI puntúa ahora la especialización activa ("Survival", "Threat", "ST"…)
+local function GSIState()
+    local SW = GSI_StatWeights
+    if not (GSI_UI and GSI_UI.GetCurrentModeFor and SW and SW.GetActiveSpecIndex) then return end
+    local ok, spec = pcall(SW.GetActiveSpecIndex, SW)
+    if not ok or not spec then return end
+    local okM, mode = pcall(GSI_UI.GetCurrentModeFor, GSI_UI, spec)
+    return spec, okM and mode or nil
+end
+
+-- "Threat" y "DMG" son el mismo modo en GSI
+local function NormMode(m)
+    m = m and tostring(m):upper() or nil
+    return m == "THREAT" and "DMG" or m
+end
+
+-- ¿El conjunto es de esa especialización, según GSI? Devuelve también su modo
+local function GSISetInfo(spec, mode, name)
+    if not (spec and GSI_UI.GetSpecSets and GSI_UI.GetSetMode) then return false end
+    local ok, names = pcall(GSI_UI.GetSpecSets, GSI_UI, spec, mode)
+    if not ok or type(names) ~= "table" then return false end
+    for _, n in ipairs(names) do
+        if n == name then
+            local okM, setMode = pcall(GSI_UI.GetSetMode, GSI_UI, spec, name)
+            return true, okM and setMode or nil
+        end
+    end
+    return false
+end
+
+-- Último conjunto que se puso cada personaje, con el modo de GSI en ese momento.
+-- Si después se cambia el modo en GSI, deja de valer.
+local function RememberSet(setID)
+    local db, guid = Module.db, UnitGUID("player")
+    if not (db and guid and setID) then return end
+    local ok, name = pcall(C_EquipmentSet.GetEquipmentSetInfo, setID)
+    if not ok or not name then return end
+    local _, mode = GSIState()
+    db.lastSets = db.lastSets or {}
+    db.lastSets[guid] = { name = name, mode = NormMode(mode) }
+end
+
+-- Conjunto del gestor de equipo que llevas: { name, icon, partial, spec, mode } o nil.
+-- Dos conjuntos con las mismas piezas (Defensa y Amenaza, p. ej.) constan los dos como
+-- puestos, y GSI se queda con el primero. Aquí se desempata por: el último que te
+-- pusiste > el del modo activo en GSI > el que da GSI > el primero.
+-- Sin spec/mode, GSI puntúa con lo elegido en su ventana.
+local function WornSet()
+    local CE = C_EquipmentSet
+    if not (CE and CE.GetEquipmentSetIDs and CE.GetEquipmentSetInfo) then return end
+    local okIds, ids = pcall(CE.GetEquipmentSetIDs)
+    if not okIds or type(ids) ~= "table" then return end
+
+    local full, partial, bestRatio = {}, {}, 0
+    for _, id in ipairs(ids) do
+        local ok, name, icon, _, isEquipped, numItems, numEquipped = pcall(CE.GetEquipmentSetInfo, id)
+        if ok and name then
+            if isEquipped then
+                full[#full + 1] = { name = name, icon = icon }
+            elseif type(numItems) == "number" and numItems > 0 and type(numEquipped) == "number" and numEquipped > 0 then
+                local r = numEquipped / numItems
+                if r > bestRatio then wipe(partial); bestRatio = r end
+                if r == bestRatio then partial[#partial + 1] = { name = name, icon = icon, partial = true } end
+            end
+        end
+    end
+    local list = #full > 0 and full or partial
+    if #list == 0 then return end
+
+    local gsiSpec, gsiMode, gsiName
+    if GSI_UI and GSI_UI.GetWornSetWeights then
+        local ok, s, m, n = pcall(GSI_UI.GetWornSetWeights, GSI_UI)
+        if ok and s then gsiSpec, gsiMode, gsiName = s, m, n end
+    end
+    local spec, mode = GSIState()
+    local db, guid = Module.db, UnitGUID("player")
+    local last = db and db.lastSets and guid and db.lastSets[guid]
+    if last and last.mode ~= NormMode(mode) then last = nil end
+
+    local pick, pickRank
+    for _, set in ipairs(list) do
+        local mine, setMode = GSISetInfo(spec, mode, set.name)
+        if not set.partial then
+            if set.name == gsiName then
+                set.spec, set.mode = gsiSpec, gsiMode
+            elseif mine then
+                set.spec, set.mode = spec, setMode
+            end
+        end
+        local rank = (last and last.name == set.name and 1)
+            or (mine and setMode and NormMode(setMode) == NormMode(mode) and 2)
+            or (set.name == gsiName and 3)
+            or 4
+        if not pickRank or rank < pickRank then pick, pickRank = set, rank end
+    end
+    return pick
+end
+
 local function RateWeights()
     if rateWeights == nil then
-        rateWeights = false
-        if GSI_UI and GSI_UI.GetWornSetWeights then
-            local ok, spec, mode, setName = pcall(GSI_UI.GetWornSetWeights, GSI_UI)
-            if ok and spec then rateWeights = { spec = spec, mode = mode, name = setName } end
-        end
+        local set = WornSet()
+        rateWeights = set and set.spec and set or false
     end
     return rateWeights
 end
@@ -512,41 +607,13 @@ local function CreateProgress()
     panel, progress = p, bar
 end
 
--- Texto con el conjunto del gestor de equipo que usa GSI para comparar (con su icono)
--- GSI compara siempre con lo que llevas puesto; esto le pone nombre.
--- Prioridad: el conjunto que da GSI > uno puesto entero > el que tenga más piezas puestas.
+-- Texto con el conjunto que llevas puesto (con su icono), que es con lo que se compara.
 -- Se lee en vivo (sin caché) para no quedarse con un valor de antes de que el juego cargue los conjuntos.
-local function ComparedSet()
-    local CE = C_EquipmentSet
-    if not (CE and CE.GetEquipmentSetIDs and CE.GetEquipmentSetInfo) then return end
-    local gsiName
-    if GSI_UI and GSI_UI.GetWornSetWeights then
-        local ok, _, _, n = pcall(GSI_UI.GetWornSetWeights, GSI_UI)
-        if ok then gsiName = n end
-    end
-    local okIds, ids = pcall(CE.GetEquipmentSetIDs)
-    if not okIds or type(ids) ~= "table" then return end
-    local full, best, bestRatio
-    for _, id in ipairs(ids) do
-        local ok, name, icon, _, isEquipped, numItems, numEquipped = pcall(CE.GetEquipmentSetInfo, id)
-        if ok and name then
-            if gsiName and name == gsiName then return name, icon, false end
-            if isEquipped and not full then full = { name, icon } end
-            if type(numItems) == "number" and numItems > 0 and type(numEquipped) == "number" and numEquipped > 0 then
-                local r = numEquipped / numItems
-                if not bestRatio or r > bestRatio then best, bestRatio = { name, icon }, r end
-            end
-        end
-    end
-    if full then return full[1], full[2], false end
-    if best then return best[1], best[2], true end
-end
-
 local function ComparedSetText()
-    local name, icon, partial = ComparedSet()
-    if not name then return "|cffaaaaaaEquipo actual (sin conjunto)|r" end
-    local text = icon and ("|T%s:0|t %s"):format(tostring(icon), name) or name
-    if partial then text = text .. " |cffaaaaaa(parcial)|r" end
+    local set = WornSet()
+    if not set then return "|cffaaaaaaEquipo actual (sin conjunto)|r" end
+    local text = set.icon and ("|T%s:0|t %s"):format(tostring(set.icon), set.name) or set.name
+    if set.partial then text = text .. " |cffaaaaaa(parcial)|r" end
     return text
 end
 
@@ -973,8 +1040,14 @@ ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 ev:RegisterEvent("PLAYER_LEVEL_UP")
 pcall(ev.RegisterEvent, ev, "AUCTION_HOUSE_SHOW")
-ev:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" then
+pcall(ev.RegisterEvent, ev, "EQUIPMENT_SWAP_FINISHED")
+pcall(ev.RegisterEvent, ev, "EQUIPMENT_SETS_CHANGED")
+ev:SetScript("OnEvent", function(_, event, result, setID)
+    if event == "EQUIPMENT_SWAP_FINISHED" then
+        -- entre conjuntos con las mismas piezas no salta PLAYER_EQUIPMENT_CHANGED
+        if result then RememberSet(setID) end
+        if installed then ClearCache() end
+    elseif event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "EQUIPMENT_SETS_CHANGED" then
         if installed then ClearCache() end
     else
         Install()
@@ -1024,6 +1097,11 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
             Print(("GSI GetWornSetWeights: ok=%s spec=%s modo=%s conjunto=%s"):format(
                 tostring(ok), tostring(spec), tostring(mode), tostring(n)))
         end
+        local activeSpec, activeMode = GSIState()
+        Print(("GSI activo: spec=%s modo=%s"):format(tostring(activeSpec), tostring(activeMode)))
+        local set = WornSet()
+        Print(("Conjunto elegido: %s spec=%s modo=%s"):format(
+            tostring(set and set.name), tostring(set and set.spec), tostring(set and set.mode)))
         local CE = C_EquipmentSet
         if CE and CE.GetEquipmentSetIDs then
             for _, id in ipairs(CE.GetEquipmentSetIDs() or {}) do
