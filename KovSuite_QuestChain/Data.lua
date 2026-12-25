@@ -1,0 +1,690 @@
+-- KovSuite - Quest Chain: datos y lógica
+-- Lee las misiones de QuestieDB (addon aparte, sin copiar sus datos) y calcula en qué
+-- estado está cada una para este personaje, qué le falta y qué cadena hay que seguir.
+
+local ADDON_NAME, ns = ...
+
+local DEFAULTS = { hideDone = false, onlyMine = true, minimap = true, minimapAngle = 200 }
+local Module = KovSuite:RegisterModule("QuestChain", DEFAULTS)
+ns.Module = Module
+function ns.DB() return Module.db or DEFAULTS end
+
+ns.PREFIX = "|cff33ff99KovSuite QuestChain|r:"
+function ns.Print(msg) print(ns.PREFIX .. " " .. msg) end
+
+local CONTRACT = 6      -- versión de la API de QuestieDB para la que está escrito
+local INDEX_MS = 6      -- tiempo máximo por fotograma mientras se prepara la lista
+local floor = math.floor
+
+local lib, Q, N, O, I   -- QuestieDB y sus tablas de misiones, NPC, objetos del mundo e ítems
+
+---------------------------------------------------------------------
+-- Textos
+---------------------------------------------------------------------
+local ACCENTS = {
+    ["á"] = "a", ["é"] = "e", ["í"] = "i", ["ó"] = "o", ["ú"] = "u", ["ü"] = "u", ["ñ"] = "n",
+    ["Á"] = "a", ["É"] = "e", ["Í"] = "i", ["Ó"] = "o", ["Ú"] = "u", ["Ü"] = "u", ["Ñ"] = "n",
+}
+
+-- Minúsculas y sin tildes, para que "corazon" encuentre "corazón"
+function ns.Normalize(text)
+    text = (text or ""):gsub("\195[\128-\191]", ACCENTS)
+    return text:lower()
+end
+
+local function Safe(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, a, b, c = pcall(fn, ...)
+    if ok then return a, b, c end
+end
+
+---------------------------------------------------------------------
+-- Zonas: QuestieDB usa IDs de área y el juego IDs de mapa
+---------------------------------------------------------------------
+local areaToMap, areaToParent = {}, {}
+
+local function LoadZones()
+    local support = lib.Support and Safe(lib.Support.Get, "ZoneDB")
+    local private = support and support.private
+    if type(private) ~= "table" then return end
+    local function Merge(target, source)
+        if type(source) == "string" then
+            local fn = loadstring(source)
+            source = fn and Safe(fn)
+        end
+        if type(source) ~= "table" then return end
+        for k, v in pairs(source) do target[k] = v end
+    end
+    Merge(areaToMap, private.areaIdToUiMapId)
+    Merge(areaToMap, private.areaIdToUiMapIdOverride)
+    Merge(areaToParent, private.subZoneToParentZone)
+    Merge(areaToParent, private.subZoneToParentZoneOverride)
+end
+
+local function MapOfArea(area)
+    if type(area) ~= "number" or area <= 0 then return nil end
+    local map = areaToMap[area]
+    if not map and areaToParent[area] then map = areaToMap[areaToParent[area]] end
+    return map and map > 0 and map or nil
+end
+
+function ns.MapName(map)
+    local info = map and C_Map and Safe(C_Map.GetMapInfo, map)
+    return info and info.name or nil
+end
+
+local function AreaName(area)
+    if type(area) ~= "number" or area <= 0 then return nil end
+    local name = C_Map and Safe(C_Map.GetAreaInfo, area)
+    if name and name ~= "" then return name end
+    return ns.MapName(MapOfArea(area))
+end
+
+function ns.PlayerMap()
+    return C_Map and Safe(C_Map.GetBestMapForUnit, "player")
+end
+
+---------------------------------------------------------------------
+-- Índice: una entrada por misión { id, name, norm, level, req, maps, mine }
+---------------------------------------------------------------------
+local index, byID, mapCount = {}, {}, {}
+ns.ready, ns.progress = false, 0
+
+local JUNK = { "<NYI>", "<TXT>", "<UNUSED>", "^REUSE ?ME$" }
+local function IsJunk(name)
+    for _, pattern in ipairs(JUNK) do
+        if name:find(pattern) then return true end
+    end
+    return false
+end
+
+local playerRace, playerClass, playerSide
+
+local function HasMask(mask, flag)
+    -- sin bit.band: las razas nuevas de Forever pasan de 32 bits
+    if not mask or mask == 0 or not flag then return true end
+    return floor(mask / flag) % 2 == 1
+end
+
+local function ReadPlayer()
+    local _, _, raceID = UnitRace("player")
+    local _, _, classID = UnitClass("player")
+    local masks = lib.Enum and lib.Enum.raceMaskById
+    playerRace = masks and raceID and masks[raceID]
+    playerClass = classID and 2 ^ (classID - 1)
+    local faction = UnitFactionGroup("player")
+    playerSide = faction == "Alliance" and "A" or faction == "Horde" and "H" or nil
+end
+
+local function IsMine(id)
+    return HasMask(Q.Get(id, "requiredRaces"), playerRace) and HasMask(Q.Get(id, "requiredClasses"), playerClass)
+end
+
+local function AddToIndex(id)
+    local name = Q.Get(id, "name")
+    if not name or name == "" or IsJunk(name) then return end
+    local entry = {
+        id = id, name = name, norm = ns.Normalize(name),
+        level = Q.Get(id, "questLevel") or 0, req = Q.Get(id, "requiredLevel") or 0,
+        mine = IsMine(id), maps = {},
+    }
+    local function AddMap(area)
+        local map = MapOfArea(area)
+        if map and not entry.maps[map] then
+            entry.maps[map] = true
+            mapCount[map] = (mapCount[map] or 0) + 1
+        end
+    end
+    AddMap(Q.Get(id, "zoneOrSort"))
+    -- también cuenta la zona de quien la da (misiones de clase, de profesión, de otra zona…)
+    local from = Q.Get(id, "startedBy") or {}
+    for _, npc in pairs(from[1] or {}) do AddMap(N.Get(npc, "zoneID")) end
+    for _, object in pairs(from[2] or {}) do AddMap(O.Get(object, "zoneID")) end
+    index[#index + 1] = entry
+    byID[id] = entry
+end
+
+local builder = CreateFrame("Frame")
+builder:Hide()
+
+local function BuildIndex()
+    local ids = Q.GetAllIds()
+    local start = debugprofilestop()
+    for i = 1, #ids do
+        AddToIndex(ids[i])
+        if debugprofilestop() - start > INDEX_MS then
+            ns.progress = i / #ids
+            coroutine.yield()
+            start = debugprofilestop()
+        end
+    end
+    ns.ready, ns.progress = true, 1
+end
+
+local job
+builder:SetScript("OnUpdate", function(self)
+    local ok, err = coroutine.resume(job)
+    if not ok then
+        self:Hide()
+        ns.error = "Error al leer QuestieDB: " .. tostring(err)
+    elseif coroutine.status(job) == "dead" then
+        self:Hide()
+    end
+    if ns.OnIndexProgress then ns.OnIndexProgress() end
+end)
+
+-- Conecta con QuestieDB y empieza a preparar la lista. Solo la primera vez que se abre.
+function ns.Start()
+    if job or ns.error then return end
+    local reason
+    if type(GetLibQuestieDB) == "function" then
+        lib, reason = GetLibQuestieDB(CONTRACT, ADDON_NAME)
+    end
+    if not lib then
+        ns.error = "No se puede usar QuestieDB. " .. (reason or "Comprueba que está instalado, activado y actualizado.")
+        return
+    end
+    Q, N, O, I = lib.Quest, lib.Npc, lib.Object, lib.Item
+    LoadZones()
+    ReadPlayer()
+    job = coroutine.create(BuildIndex)
+    builder:Show()
+end
+
+function ns.Exists(id) return Q ~= nil and Q.Exists(id) and true or false end
+function ns.MapHasQuests(map) return (mapCount[map] or 0) > 0 end
+
+---------------------------------------------------------------------
+-- Nombre de la misión en el idioma del juego
+---------------------------------------------------------------------
+local asked = {}
+local isEnglish = GetLocale and (GetLocale() == "enUS" or GetLocale() == "enGB")
+
+local function SetTitle(id, title)
+    local entry = byID[id]
+    if entry then entry.name, entry.norm = title, ns.Normalize(title) end
+    asked[id] = title
+end
+
+-- Si QuestieDB no la tiene traducida, se le pide el título al propio juego
+function ns.Title(id)
+    if type(asked[id]) == "string" then return asked[id] end
+    local name = Q.Get(id, "name")
+    if not isEnglish and asked[id] == nil and name and Q.GetRaw(id, "name") == name then
+        asked[id] = false
+        local title = C_QuestLog and Safe(C_QuestLog.GetTitleForQuestID, id)
+        if title and title ~= "" then
+            SetTitle(id, title)
+            return title
+        elseif C_QuestLog then
+            Safe(C_QuestLog.RequestLoadQuestByID, id)
+        end
+    end
+    return name or ("Misión " .. id)
+end
+
+function ns.OnQuestDataLoaded(id)
+    if asked[id] ~= false then return false end
+    local title = Safe(C_QuestLog.GetTitleForQuestID, id)
+    if not title or title == "" then return false end
+    SetTitle(id, title)
+    return true
+end
+
+---------------------------------------------------------------------
+-- Datos del personaje
+---------------------------------------------------------------------
+local cache = { state = {}, cost = {} }
+function ns.ClearCache()
+    cache.state, cache.cost = {}, {}
+end
+
+local function IsDone(id)
+    return Safe(C_QuestLog.IsQuestFlaggedCompleted, id) and true or false
+end
+
+local function IsActive(id)
+    if C_QuestLog.GetLogIndexForQuestID then
+        return (Safe(C_QuestLog.GetLogIndexForQuestID, id) or 0) > 0
+    end
+    return Safe(C_QuestLog.IsOnQuest, id) and true or false
+end
+
+local SKILLS = {
+    [129] = "Primeros auxilios", [164] = "Herrería", [165] = "Peletería", [171] = "Alquimia",
+    [182] = "Herboristería", [185] = "Cocina", [186] = "Minería", [197] = "Sastrería",
+    [202] = "Ingeniería", [333] = "Encantamiento", [356] = "Pesca", [393] = "Desuello",
+}
+
+-- Nivel en una profesión: número, 0 si no la tiene, o nil si no se puede saber
+local function SkillRank(skill)
+    if not (C_SkillInfo and C_SkillInfo.GetNumSkillLines and C_SkillInfo.GetSkillLineInfo) then return nil end
+    local collapsed = false
+    for i = 1, Safe(C_SkillInfo.GetNumSkillLines) or 0 do
+        local line = Safe(C_SkillInfo.GetSkillLineInfo, i)
+        if line then
+            if line.isHeader then
+                collapsed = collapsed or line.isCollapsed
+            elseif line.skillID == skill then
+                return line.rank or 0
+            end
+        end
+    end
+    if collapsed then return nil end -- puede estar en una cabecera plegada
+    return 0
+end
+
+local function Faction(id)
+    if not (C_Reputation and C_Reputation.GetFactionDataByID) then return nil end
+    return Safe(C_Reputation.GetFactionDataByID, id)
+end
+
+local STANDINGS = { { 42000, 8 }, { 21000, 7 }, { 9000, 6 }, { 3000, 5 }, { 0, 4 }, { -3000, 3 }, { -6000, 2 } }
+local function StandingText(value)
+    for _, s in ipairs(STANDINGS) do
+        if value >= s[1] then
+            local label = _G["FACTION_STANDING_LABEL" .. s[2]] or tostring(s[1])
+            return value > s[1] and ("%s +%d"):format(label, value - s[1]) or label
+        end
+    end
+    return tostring(value)
+end
+
+local function ClassNames(mask)
+    local names = {}
+    for i = 1, 13 do
+        if HasMask(mask, 2 ^ (i - 1)) then
+            local info = C_CreatureInfo and Safe(C_CreatureInfo.GetClassInfo, i)
+            if info and info.className then names[#names + 1] = info.className end
+        end
+    end
+    return table.concat(names, ", ")
+end
+
+-- Categorías de QuestieDB para festividades y eventos: solo se ofrecen en su época
+local EVENTS = {}
+for _, sort in ipairs({ -404, -402, -378, -376, -375, -374, -370, -369, -368, -366, -365, -364, -41, -22, -21 }) do
+    EVENTS[sort] = true
+end
+
+---------------------------------------------------------------------
+-- Requisitos y estado
+---------------------------------------------------------------------
+local function Quoted(id) return "«" .. ns.Title(id) .. "»" end
+
+-- En un grupo, una misión cuenta como hecha si se hizo otra incompatible con ella.
+-- Las que van en negativo tienen que ser exactamente esa.
+local function GroupMemberDone(member)
+    local id = math.abs(member)
+    if IsDone(id) then return true end
+    if member > 0 then
+        for _, other in ipairs(Q.Get(id, "exclusiveTo") or {}) do
+            if IsDone(other) then return true end
+        end
+    end
+    return false
+end
+
+-- Devuelve el estado y la lista de motivos { text, kind }:
+--   kind "never" = ya no se puede · "block" = falta algo · "unknown" = no se puede comprobar
+-- Estados: done, ready (para entregar), active, available, blocked, never
+local function Compute(id)
+    if IsActive(id) then
+        return Safe(C_QuestLog.IsComplete, id) and "ready" or "active", {}
+    end
+    if IsDone(id) then return "done", {} end
+
+    local reasons, blocked, never = {}, false, false
+    local function Add(kind, text)
+        reasons[#reasons + 1] = { kind = kind, text = text }
+        if kind == "block" then blocked = true elseif kind == "never" then never = true end
+    end
+    local function Num(field)
+        local v = Q.Get(id, field)
+        return v and v ~= 0 and v or nil
+    end
+
+    -- Lo que la descarta para siempre
+    local races, classes = Num("requiredRaces"), Num("requiredClasses")
+    if not HasMask(races, playerRace) then
+        local sides = lib.Enum.factionRaceMasks or {}
+        Add("never", races == sides.Alliance and "Es solo para la Alianza."
+            or races == sides.Horde and "Es solo para la Horda." or "No es para tu raza o facción.")
+    end
+    if not HasMask(classes, playerClass) then
+        local names = ClassNames(classes)
+        Add("never", names ~= "" and ("Es solo para: " .. names .. ".") or "No es para tu clase.")
+    end
+
+    local level = UnitLevel("player") or 0
+    local maxLevel = Num("requiredMaxLevel")
+    if maxLevel and level > maxLevel then
+        Add("never", ("Solo se ofrece hasta el nivel %d."):format(maxLevel))
+    end
+    for _, other in ipairs(Q.Get(id, "exclusiveTo") or {}) do
+        if IsDone(other) then
+            Add("never", "Es incompatible con " .. Quoted(other) .. ", que ya has hecho.")
+            break
+        elseif IsActive(other) then
+            Add("block", "Es incompatible con " .. Quoted(other) .. ", que tienes en el diario.")
+            break
+        end
+    end
+    local nextID, target, untilID = Num("nextQuestInChain"), Num("breadcrumbForQuestId"), Num("availableUntilCompleted")
+    if nextID and (IsDone(nextID) or IsActive(nextID)) then
+        Add("never", "Ya vas por delante en la cadena: " .. Quoted(nextID) .. ".")
+    end
+    if target and target ~= nextID and (IsDone(target) or IsActive(target)) then
+        Add("never", "Solo servía para llevarte a " .. Quoted(target) .. ", que ya tienes o has hecho.")
+    end
+    if untilID and IsDone(untilID) then
+        Add("never", "Deja de ofrecerse al completar " .. Quoted(untilID) .. ".")
+    end
+
+    -- Lo que falta
+    local req = Num("requiredLevel")
+    if req and level < req then
+        Add("block", ("Necesitas nivel %d (tienes %d)."):format(req, level))
+    end
+
+    local single = Q.Get(id, "preQuestSingle")
+    local group = not single and Q.Get(id, "preQuestGroup")
+    if single and #single > 0 then
+        local ok = false
+        for _, pre in ipairs(single) do ok = ok or IsDone(pre) end
+        if not ok then
+            if #single == 1 then
+                Add("block", "Antes tienes que completar " .. Quoted(single[1]) .. ".")
+            else
+                local names = {}
+                for i, pre in ipairs(single) do names[i] = Quoted(pre) end
+                Add("block", "Antes tienes que completar una de estas: " .. table.concat(names, ", ") .. ".")
+            end
+        end
+    elseif group then
+        for _, pre in ipairs(group) do
+            if not GroupMemberDone(pre) then
+                Add("block", "Antes tienes que completar " .. Quoted(math.abs(pre)) .. ".")
+            end
+        end
+    end
+
+    local parent, withID = Num("parentQuest"), Num("availableStartingWith")
+    if parent and not IsActive(parent) then
+        Add("block", "Tienes que llevar " .. Quoted(parent) .. " en el diario.")
+    end
+    if withID and not IsActive(withID) and not IsDone(withID) then
+        Add("block", "Antes tienes que coger " .. Quoted(withID) .. ".")
+    end
+    local disabler = Num("disabledByQuest")
+    if disabler and IsActive(disabler) then
+        Add("block", "No se ofrece mientras tengas " .. Quoted(disabler) .. " en el diario.")
+    end
+    for _, crumb in ipairs(Q.Get(id, "breadcrumbs") or {}) do
+        if IsActive(crumb) then
+            Add("block", "Entrega o abandona primero " .. Quoted(crumb) .. ", que te lleva a esta.")
+        end
+    end
+
+    local function CheckRep(pair, isMax)
+        if not pair then return end
+        local data = Faction(pair[1])
+        local name = data and data.name or ("facción " .. pair[1])
+        local text = isMax and ("Reputación con %s por debajo de %s"):format(name, StandingText(pair[2]))
+            or ("Reputación con %s: %s"):format(name, StandingText(pair[2]))
+        local standing = data and data.currentStanding
+        if type(standing) ~= "number" then
+            Add("unknown", text .. ".")
+        elseif (isMax and standing >= pair[2]) or (not isMax and standing < pair[2]) then
+            Add("block", ("%s (tienes %s)."):format(text, StandingText(standing)))
+        end
+    end
+    CheckRep(Q.Get(id, "requiredMinRep"))
+    CheckRep(Q.Get(id, "requiredMaxRep"), true)
+
+    local skill = Q.Get(id, "requiredSkill")
+    if skill then
+        local rank = SkillRank(skill[1])
+        local text = ("%s a nivel %d"):format(SKILLS[skill[1]] or ("Habilidad " .. skill[1]), skill[2])
+        if not rank then
+            Add("unknown", text .. ".")
+        elseif rank < skill[2] or rank == 0 then
+            Add("block", ("%s (tienes %d)."):format(text, rank))
+        end
+    end
+
+    local spell = Num("requiredSpell")
+    if spell then
+        local known
+        if C_SpellBook and C_SpellBook.IsSpellKnown then
+            known = Safe(C_SpellBook.IsSpellKnown, math.abs(spell))
+        elseif IsPlayerSpell then
+            known = Safe(IsPlayerSpell, math.abs(spell))
+        end
+        local name = C_Spell and Safe(C_Spell.GetSpellName, math.abs(spell)) or ("hechizo " .. math.abs(spell))
+        if known == nil then
+            Add("unknown", "Depende de si conoces " .. name .. ".")
+        elseif spell > 0 and not known then
+            Add("block", "Tienes que aprender " .. name .. ".")
+        elseif spell < 0 and known then
+            Add("never", "Solo se ofrece si no conoces " .. name .. ".")
+        end
+    end
+    if EVENTS[Q.Get(id, "zoneOrSort")] then
+        Add("unknown", "Es de una festividad o evento: solo se ofrece mientras dura.")
+    end
+    if Num("requiredSpecialization") or Q.Get(id, "requiredRanks") then
+        Add("unknown", "Pide una especialización o rango de profesión.")
+    end
+
+    return never and "never" or blocked and "blocked" or "available", reasons
+end
+
+function ns.State(id)
+    local hit = cache.state[id]
+    if not hit then
+        hit = { Compute(id) }
+        cache.state[id] = hit
+    end
+    return hit[1], hit[2]
+end
+
+---------------------------------------------------------------------
+-- Cadena de misiones previas
+---------------------------------------------------------------------
+local Prerequisites
+
+-- Misiones que quedan para completar esta, para elegir el camino más corto
+local function Cost(id)
+    if cache.cost[id] then return cache.cost[id] end
+    cache.cost[id] = 1000 -- por si los datos tuvieran un ciclo
+    local state, total = ns.State(id), 0
+    if state == "done" then
+        total = 0
+    elseif state == "active" or state == "ready" then
+        total = 0.5
+    else
+        total = state == "never" and 500 or 1
+        for _, pre in ipairs(Prerequisites(id)) do total = total + Cost(pre.id) end
+    end
+    cache.cost[id] = total
+    return total
+end
+
+-- Previas directas: { id, satisfied, alternatives }
+Prerequisites = function(id)
+    local list = {}
+    local single = Q.Get(id, "preQuestSingle")
+    local group = not single and Q.Get(id, "preQuestGroup")
+    if single and #single > 0 then
+        local best
+        for _, pre in ipairs(single) do
+            if Q.Exists(pre) and (not best or Cost(pre) < Cost(best)) then best = pre end
+        end
+        if best then
+            local others = {}
+            for _, pre in ipairs(single) do
+                if pre ~= best and Q.Exists(pre) and IsMine(pre) then others[#others + 1] = pre end
+            end
+            list[1] = { id = best, satisfied = IsDone(best), alternatives = #others > 0 and others or nil }
+        end
+    elseif group then
+        for _, pre in ipairs(group) do
+            if Q.Exists(math.abs(pre)) then
+                list[#list + 1] = { id = math.abs(pre), satisfied = GroupMemberDone(pre) }
+            end
+        end
+    end
+    for _, field in ipairs({ "parentQuest", "availableStartingWith" }) do
+        local other = Q.Get(id, field)
+        if other and other ~= 0 and Q.Exists(other) then
+            list[#list + 1] = { id = other, satisfied = IsDone(other) or IsActive(other), carry = true }
+        end
+    end
+    return list
+end
+
+-- Pasos en orden, acabando en la propia misión: { id, state, done, alternatives, carry }
+function ns.Path(id)
+    local steps, seen = {}, {}
+    local function Walk(questID, past, info)
+        if seen[questID] then return end
+        seen[questID] = true
+        local state = ns.State(questID)
+        local done = past or state == "done"
+        -- si ya la tienes o la hiciste, lo anterior está superado aunque no conste
+        local before = done or state == "active" or state == "ready"
+        for _, pre in ipairs(Prerequisites(questID)) do
+            Walk(pre.id, before or (pre.satisfied and not pre.carry), pre)
+        end
+        steps[#steps + 1] = {
+            id = questID, state = done and "done" or state, done = done,
+            alternatives = info and info.alternatives, carry = info and info.carry,
+        }
+    end
+    Walk(id, false)
+    return steps
+end
+
+-- Primer paso sin hacer. Una misión en curso que solo hay que llevar no es un paso pendiente.
+function ns.NextStep(steps)
+    local fallback
+    for i, step in ipairs(steps) do
+        local carried = step.carry and (step.state == "active" or step.state == "ready")
+        if not step.done and not carried then
+            if step.state ~= "blocked" and step.state ~= "never" then return step, i end
+            if not fallback then fallback = { step, i } end
+        end
+    end
+    if fallback then return fallback[1], fallback[2] end
+end
+
+---------------------------------------------------------------------
+-- Quién la da y a quién se entrega
+---------------------------------------------------------------------
+-- Elige un punto de aparición, mejor en el mapa donde estás: { map, zone, x, y }
+local function PickSpawn(spawns)
+    if type(spawns) ~= "table" then return nil end
+    local here, best = ns.PlayerMap(), nil
+    for area, points in pairs(spawns) do
+        local map, point = MapOfArea(area), points[1]
+        if point then
+            local spot = { map = map, zone = AreaName(area) }
+            -- (-1, -1) significa "dentro de una mazmorra", sin coordenadas
+            if point[1] and point[1] >= 0 then spot.x, spot.y = point[1], point[2] end
+            if not best or (map and map == here) then best = spot end
+        end
+    end
+    return best
+end
+
+local function NpcSource(id)
+    return { kind = "npc", name = N.Get(id, "name") or ("PNJ " .. id), spot = PickSpawn(N.Get(id, "spawns")) }
+end
+
+local function ObjectSource(id)
+    return { kind = "object", name = O.Get(id, "name") or ("Objeto " .. id), spot = PickSpawn(O.Get(id, "spawns")) }
+end
+
+local function ItemSource(id)
+    local source = { kind = "item", name = I.Get(id, "name") or ("Objeto " .. id) }
+    local npcs, objects = I.Get(id, "npcDrops") or {}, I.Get(id, "objectDrops") or {}
+    if npcs[1] then source.from = NpcSource(npcs[1])
+    elseif objects[1] then source.from = ObjectSource(objects[1]) end
+    if source.from then
+        source.spot = source.from.spot
+        source.more = #npcs + #objects > 1
+    end
+    return source
+end
+
+local function Sources(data)
+    local list, others = {}, {}
+    data = data or {}
+    for _, id in pairs(data[1] or {}) do
+        local side = N.Get(id, "friendlyToFaction")
+        local mine = not side or not playerSide or side:find(playerSide, 1, true)
+        local target = mine and list or others
+        target[#target + 1] = NpcSource(id)
+    end
+    for _, id in pairs(data[2] or {}) do list[#list + 1] = ObjectSource(id) end
+    for _, id in pairs(data[3] or {}) do list[#list + 1] = ItemSource(id) end
+    return #list > 0 and list or others
+end
+
+function ns.Starters(id) return Sources(Q.Get(id, "startedBy")) end
+function ns.Finishers(id) return Sources(Q.Get(id, "finishedBy")) end
+
+function ns.Objectives(id) return Q.Get(id, "objectivesText") or {} end
+function ns.Info(id)
+    local nextID = Q.Get(id, "nextQuestInChain")
+    return {
+        level = Q.Get(id, "questLevel") or 0, req = Q.Get(id, "requiredLevel") or 0,
+        zone = AreaName(Q.Get(id, "zoneOrSort")),
+        next = nextID and nextID ~= 0 and Q.Exists(nextID) and nextID or nil,
+        hasPrerequisites = #Prerequisites(id) > 0,
+    }
+end
+
+---------------------------------------------------------------------
+-- Lista
+---------------------------------------------------------------------
+local ORDER = { ready = 1, active = 2, available = 3, blocked = 4, done = 5, never = 6 }
+
+-- Con texto busca en todo el juego, con las del mapa por delante; sin texto, solo el mapa.
+-- Devuelve también cuántas coinciden pero están ocultas por los filtros.
+function ns.List(map, text)
+    local words, number, hidden = {}, tonumber(text), 0
+    for word in ns.Normalize(text):gmatch("%S+") do words[#words + 1] = word end
+    local db, result = ns.DB(), {}
+    for _, entry in ipairs(index) do
+        local onMap = map ~= nil and entry.maps[map] == true
+        local match, exact
+        if #words == 0 then
+            match = onMap
+        elseif number and entry.id == number then
+            match, exact = true, true -- pedida por su ID: se enseña aunque la oculten los filtros
+        else
+            match = true
+            for _, word in ipairs(words) do
+                if not entry.norm:find(word, 1, true) then match = false break end
+            end
+        end
+        if match then
+            local state = ns.State(entry.id)
+            if not exact and ((db.onlyMine and not entry.mine) or (db.hideDone and state == "done")) then
+                hidden = hidden + 1
+            else
+                result[#result + 1] = { entry = entry, state = state, onMap = onMap }
+            end
+        end
+    end
+    table.sort(result, function(a, b)
+        if a.onMap ~= b.onMap then return a.onMap end
+        if a.state ~= b.state then return ORDER[a.state] < ORDER[b.state] end
+        if a.entry.level ~= b.entry.level then return a.entry.level < b.entry.level end
+        if a.entry.norm ~= b.entry.norm then return a.entry.norm < b.entry.norm end
+        return a.entry.id < b.entry.id
+    end)
+    return result, hidden
+end

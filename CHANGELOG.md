@@ -1,5 +1,8 @@
 # Changelog
 
+## [Sin publicar]
+- Nuevo módulo KovSuite_QuestChain: `/kqc` abre una ventana con las misiones del mapa y un buscador en todo el juego. Al elegir una misión dice si puedes cogerla, qué te falta, la cadena de misiones previas paso a paso, quién (o qué objeto) la da y dónde se entrega, y marca en el mapa el siguiente paso. También se abre con un botón en el minimapa, que se puede arrastrar u ocultar con `/kqc minimapa`. Requiere QuestieDB, de donde lee los datos.
+
 ## [0.2.2]
 - KovSuite_AuctionGSI: botón de información en la esquina de la ventana de cálculo GSI. Al pasar el ratón explica para qué sirve cada botón, las columnas GSI y Ratio, cómo ordenar y por qué hay objetos iluminados.
 - KovSuite_AuctionGSI: marca con una estrella y fondo dorado el objeto que más mejora GSI de cada ranura (peto, brazales, anillo, escudo, arma de una mano…) entre los resultados cargados. Al pasar el ratón dice de qué ranura es el mejor.

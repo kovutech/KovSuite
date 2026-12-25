@@ -9,6 +9,7 @@ move-folders:
   KovSuite/KovSuite_AuctionGSI: KovSuite_AuctionGSI
   KovSuite/KovSuite_EquipSets: KovSuite_EquipSets
   KovSuite/KovSuite_QuestGold: KovSuite_QuestGold
+  KovSuite/KovSuite_QuestChain: KovSuite_QuestChain
 
 ignore:
   - tools
