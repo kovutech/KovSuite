@@ -5,6 +5,7 @@
 --   /kqc            abre o cierra la ventana
 --   /kqc <texto>    busca una misión por nombre, ID o enlace del chat
 --   /kqc mazmorra <nombre>   abre una mazmorra o banda
+--   /kqc limpiar    abandona las misiones que no son de mazmorra ni llevan a una
 --   /kqc escala <60-140>     tamaño de la ventana
 --   /kqc minimapa   muestra u oculta el botón de misiones del minimapa
 --   /kqc minimapa mazmorras   lo mismo con el botón de mazmorras
@@ -69,9 +70,25 @@ end
 ---------------------------------------------------------------------
 local function CanMark(spot) return spot and spot.map and spot.x and true or false end
 
+-- Zygor no mira la marca del juego: detecta el Shift+clic en el mapa y crea un punto propio.
+-- Se le pide ese mismo punto, con ruta. Devuelve true si lo ha puesto.
+local function MarkInZygor(map, x, y, title)
+    local pointer = ZGV and ZGV.Pointer
+    if not (pointer and pointer.SetWaypoint) then return false end
+    local ok, way = pcall(pointer.SetWaypoint, pointer, map, x, y, {
+        title = title, type = "manual", cleartype = true, findpath = true,
+        onminimap = "always", overworld = true, showonedge = true,
+    })
+    return ok and way ~= nil
+end
+
 local function MarkSpot(spot, title)
     if not CanMark(spot) then return end
     local x, y = spot.x / 100, spot.y / 100
+    if MarkInZygor(spot.map, x, y, title) then
+        Print("marcado en Zygor: " .. title .. ", " .. SpotText(spot))
+        return
+    end
     if TomTom and TomTom.AddWaypoint then
         if pcall(TomTom.AddWaypoint, TomTom, spot.map, x, y, { title = title }) then
             Print("marcado en TomTom: " .. title .. ", " .. SpotText(spot))
@@ -94,6 +111,8 @@ local function MarkSpot(spot, title)
     end
     Print("no se puede poner la marca en ese mapa. Está en " .. SpotText(spot) .. ".")
 end
+
+ns.CanMark, ns.MarkSpot, ns.SourceText = CanMark, MarkSpot, SourceText
 
 ---------------------------------------------------------------------
 -- Ficha
@@ -175,14 +194,15 @@ end
 
 local function Header(text) AddLine(text, { font = "GameFontNormal", gap = 10 }) end
 
-local function AddSources(sources, none)
+-- Cada línea con coordenadas se marca en el mapa al hacer clic
+local function AddSources(sources, none, title)
     if #sources == 0 then AddLine("|cffaaaaaa" .. none .. "|r", { indent = 8 }) return end
     for i, source in ipairs(sources) do
         if i > 6 then
             AddLine(("|cffaaaaaa… y %d más|r"):format(#sources - 6), { indent = 8 })
             break
         end
-        AddLine(SourceText(source), { indent = 8 })
+        AddLine(SourceText(source), { indent = 8, spot = source.spot, spotTitle = title .. ": " .. source.name })
     end
 end
 
@@ -486,9 +506,9 @@ local function RenderDetail()
         end
 
         Header("Quién la da")
-        AddSources(ns.Starters(id), "No consta en los datos.")
+        AddSources(ns.Starters(id), "No consta en los datos.", ns.Title(id))
         Header("Dónde se entrega")
-        AddSources(ns.Finishers(id), "No consta en los datos.")
+        AddSources(ns.Finishers(id), "No consta en los datos.", ns.Title(id))
 
         local objectives = ns.Objectives(id)
         if #objectives > 0 then
@@ -979,6 +999,7 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         print("  /kqc - abre o cierra la ventana de misiones")
         print("  /kqc <texto> - busca una misión por nombre, ID o enlace del chat")
         print("  /kqc mazmorra <nombre> - prepara una mazmorra o banda y enseña sus misiones")
+        print("  /kqc limpiar - revisa el diario y abandona las misiones que no son de mazmorra ni llevan a una")
         print("  /kqc minimapa - muestra u oculta el botón de misiones del minimapa")
         print("  /kqc minimapa mazmorras - muestra u oculta el botón de mazmorras")
         print("  /kqc escala <60-140> - cambia el tamaño de la ventana")
@@ -992,6 +1013,8 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         ns.UpdateMinimapButton()
         Print(DB().dungeonMinimap and "botón de mazmorras visible."
             or "botón de mazmorras oculto. /kqc minimapa mazmorras lo recupera.")
+    elseif msg:lower() == "limpiar" then
+        ns.Clean.Toggle()
     elseif msg:lower() == "recolocar" then
         DB().pos = nil
         if win then PlaceWindow() end

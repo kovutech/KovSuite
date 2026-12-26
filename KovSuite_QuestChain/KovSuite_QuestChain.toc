@@ -8,6 +8,8 @@
 
 Data.lua
 Dungeons.lua
+Clean.lua
 Window.lua
 DungeonView.lua
+CleanView.lua
 Minimap.lua

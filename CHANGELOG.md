@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Sin publicar]
+- KovSuite_QuestChain: «Limpiar diario», en la pestaña Mazmorras y con `/kqc limpiar`. Abandona de una vez las misiones que no son de mazmorra ni de banda. Se quedan también las de cualquier cadena que lleve a una de ellas, las listas para entregar y las que no constan en los datos. Enseña la lista antes, permite salvar misiones, pide confirmación y después recuerda lo borrado y quién lo da.
+- KovSuite_Core: avisa al entrar si falta un addon externo que necesita algún módulo (QuestieDB para QuestChain, GearSetImprover para AuctionGSI): siempre en el chat y, la primera vez, con una ventana. `/kov` también lo dice.
+- KovSuite_QuestChain: en la ficha de una misión, un clic en quién la da o en dónde se entrega lo marca en el mapa.
+- KovSuite_QuestChain: si tienes Zygor, las marcas se ponen como destino suyo y calcula la ruta, igual que con Shift+clic en el mapa.
 - KovSuite_AuctionGSI: las columnas GSI y Ratio y el panel de la casa de subastas estrenan el estilo común de la suite, con cabecera ilustrada y el panel a la misma altura que las columnas.
 - KovSuite_AuctionGSI: campo «Oro máximo». Los botones «Arma» y «Armadura» dejan solo los objetos que cuestan eso o menos; vacío o 0, sin límite.
 - KovSuite_AuctionGSI: comprar desde el panel. Al hacer clic en la fila de un objeto, sobre su GSI o su Ratio, se consulta su subasta más barata en ese momento y el botón «Comprar» dice la cantidad exacta que se va a pagar.

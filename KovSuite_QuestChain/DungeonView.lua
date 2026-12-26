@@ -145,6 +145,8 @@ local function CreatePicker(parent)
     local title = Text(picker, "GameFontNormalHuge")
     title:SetPoint("TOPLEFT", 18, -46)
     title:SetText("¿A dónde vas?")
+    local clean = Button(picker, "Limpiar diario", 130, function() ns.Clean.Toggle() end)
+    clean:SetPoint("LEFT", title, "RIGHT", 22, 0)
     picker.Filters = {}
     local function SetFilter(key)
         filter = key
@@ -457,6 +459,8 @@ local function CreatePage(parent)
     page.Mark:SetPoint("BOTTOMRIGHT", -12, 10)
     local other = Button(head, "Otra mazmorra", 140, function() ui.SelectDungeon(nil) end)
     other:SetPoint("BOTTOMRIGHT", page.Mark, "TOPRIGHT", 0, 6)
+    local clean = Button(head, "Limpiar diario", 140, function() ns.Clean.Toggle() end)
+    clean:SetPoint("BOTTOMRIGHT", other, "TOPRIGHT", 0, 6)
 
     -- columnas
     page.Columns = {}

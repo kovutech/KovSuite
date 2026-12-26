@@ -9,3 +9,4 @@
 Core.lua
 Style.lua
 MinimapButton.lua
+Requirements.lua

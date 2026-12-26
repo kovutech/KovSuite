@@ -210,6 +210,9 @@ function ns.Start()
 end
 
 function ns.Exists(id) return Q ~= nil and Q.Exists(id) and true or false end
+function ns.Entry(id) return byID[id] end
+function ns.Entries() return index end
+function ns.Field(id, field) return Q.Get(id, field) end
 function ns.MapHasQuests(map) return (mapCount[map] or 0) > 0 end
 
 ---------------------------------------------------------------------

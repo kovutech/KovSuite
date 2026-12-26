@@ -383,6 +383,27 @@ local function Phase(id, state, dungeon)
     return Work(id, dungeon) == "inside" and "accept" or "outside", before
 end
 
+-- Para limpiar el diario: misión -> { name, raid }, las de la mazmorra y las que se hacen dentro
+function ns.DungeonQuests()
+    local map = {}
+    for _, dungeon in ipairs(ordered) do
+        local place = { name = dungeon.name, raid = dungeon.raid }
+        for _, entry in ipairs(dungeon.related) do map[entry.id] = map[entry.id] or place end
+    end
+    for _, dungeon in ipairs(ordered) do
+        for _, entry in ipairs(dungeon.own) do map[entry.id] = { name = dungeon.name, raid = dungeon.raid } end
+    end
+    return map
+end
+
+-- Mazmorra en la que se coge, si solo se coge dentro
+function ns.StartsInDungeon(id)
+    local sources = ns.Starters(id)
+    for _, dungeon in ipairs(ordered) do
+        if AllInside(sources, dungeon.id) then return dungeon.name end
+    end
+end
+
 -- Reparte las misiones de la mazmorra. Se calcula una vez por refresco de la ventana.
 local sorted = {}
 local clearStates = ns.ClearCache

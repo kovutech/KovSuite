@@ -74,5 +74,6 @@ SlashCmdList.KOVSUITE = function(msg)
             local state = (module.db and module.db.enabled == false) and "|cffff3333desactivado|r" or "|cff33ff33activo|r"
             print("  - " .. name .. ": " .. state)
         end
+        K:PrintMissing()
     end
 end
