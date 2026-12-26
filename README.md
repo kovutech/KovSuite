@@ -17,6 +17,7 @@ desactivar por separado en la lista de addons del juego. Todos dependen de
 | KovSuite_EquipSets | Icono del conjunto del gestor de equipo en la esquina inferior derecha de las piezas que pertenecen a uno (bolsas, banco, Baganator, ventana de personaje y tooltip), y ventana junto al banco para trasladar conjuntos entre banco y bolsas. Comando `/kes` |
 | KovSuite_QuestGold | Ventana con el dinero que darían las misiones del diario: total, lo que puedes cobrar ya y una tarjeta por misión (`/kqg detalle` lo escribe en el chat). Botón en el minimapa y comando `/kqg` |
 | KovSuite_QuestChain | Lista las misiones de cada mapa, con buscador, y explica qué te falta para coger cada una: cadena previa paso a paso, nivel, reputación o profesión, quién la da y dónde, con marca en el mapa del siguiente paso. Pestaña de mazmorras y bandas que prepara la visita: qué misiones coger antes, dónde y cuáles te faltan (`/kqc mazmorra <nombre>`). «Limpiar diario» abandona las misiones que no son de mazmorra ni llevan a una, con revisión previa (`/kqc limpiar`). Dos botones en el minimapa, misiones y mazmorras (`/kqc minimapa` y `/kqc minimapa mazmorras` los ocultan). **Requiere QuestieDB.** Comando `/kqc` |
+| KovSuite_Disenchant | Busca en la subasta equipo que da beneficio al desencantarlo, lo compra con un clic y lleva un registro de lo ganado. TradeSkillMaster y Auctionator, opcionales. `/kgs`, `/kgs registro` y botón en el minimapa. |
 
 ## Desarrollo
 

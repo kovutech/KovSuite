@@ -13,7 +13,7 @@
 -- ============================================================
 
 local _, ns = ...
-local S = KovSuite.Style
+local S, Tabs = KovSuite.Style, KovSuite.AuctionTabs
 local C = S.COLORS
 
 -- Configuración guardada a través de KovSuite_Core (KovSuiteDB.modules.AuctionGSI)
@@ -514,6 +514,9 @@ local function CreateProgress()
     p.Title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     p.Title:SetPoint("LEFT", titleBar, 8, 0)
     p.Title:SetText("KovSuite Subastas")
+    -- Con Desencantar también activado, pestañas encima de la franja «Mejora» y del panel
+    if cols then p:SetFrameLevel(cols:GetFrameLevel() + 10) end
+    Tabs:Attach(p, cols)
 
     -- Botón de información (esquina superior derecha): la ayuda sale al pasar el ratón
     local info = CreateFrame("Button", "KovSuiteAGInfoButton", p)
@@ -668,9 +671,9 @@ local function CreateProgress()
     buy:SetPoint("BOTTOM", 0, 10)
 
     -- Solo en la pestaña Comprar
-    browse:HookScript("OnShow", function() p:Show() end)
+    browse:HookScript("OnShow", function() p:SetShown(Tabs:Selected() == "gear") end)
     browse:HookScript("OnHide", function() p:Hide() ns.ClearSelection() end)
-    if not browse:IsShown() then p:Hide() end
+    p:SetShown(browse:IsShown() and Tabs:Selected() == "gear")
 
     panel, progress = p, bar
 end
@@ -1081,8 +1084,18 @@ local function CreateColumns()
     UpdateArrow()
 
     c:SetScript("OnShow", Place)
+    browse:HookScript("OnShow", Place) -- Desencantar se coloca aquí aunque la franja esté oculta
+    c:SetShown(Tabs:Selected() == "gear")
     c:SetScript("OnUpdate", UpdateStrip)
 end
+
+-- Pestaña «Mejorar equipo»: el panel y las columnas van juntos
+Tabs:Register("gear", 1, "Mejorar equipo", "Interface\\Icons\\INV_Sword_04", function(selected)
+    if cols then cols:SetShown(selected) end
+    if not panel then return end
+    panel:SetShown(selected and browse:IsShown())
+    if not selected then ns.ClearSelection() end
+end)
 
 -- ------------------------------------------------------------
 -- Instalación

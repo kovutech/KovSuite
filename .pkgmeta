@@ -10,6 +10,7 @@ move-folders:
   KovSuite/KovSuite_EquipSets: KovSuite_EquipSets
   KovSuite/KovSuite_QuestGold: KovSuite_QuestGold
   KovSuite/KovSuite_QuestChain: KovSuite_QuestChain
+  KovSuite/KovSuite_Disenchant: KovSuite_Disenchant
 
 ignore:
   - tools

@@ -9,4 +9,5 @@
 Core.lua
 Style.lua
 MinimapButton.lua
+AuctionTabs.lua
 Requirements.lua
