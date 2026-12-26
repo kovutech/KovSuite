@@ -212,7 +212,7 @@ local CARD_INNER = COL_W - 38
 local COLUMNS = {
     { key = "before", title = "Antes, fuera", text = "Cógelas o complétalas antes de entrar.", color = { 0.40, 0.28, 0.12 },
       icon = "INV_Misc_Map_01", empty = "No te queda nada pendiente fuera." },
-    { key = "accept", title = "Lleva aceptadas", text = "Ya están en tu diario y se hacen dentro.", color = { 0.14, 0.29, 0.39 },
+    { key = "accept", title = "Lleva aceptadas", text = "Las que ya están en tu diario.", color = { 0.14, 0.29, 0.39 },
       icon = "INV_Misc_Bag_08", empty = "Todavía no llevas ninguna." },
     { key = "inside", title = "Ya dentro", text = "No las busques fuera: salen allí.", color = { 0.24, 0.35, 0.16 },
       icon = "INV_Misc_Key_04", empty = "No consta ninguna misión que se coja dentro." },
@@ -246,7 +246,7 @@ local function Quoted(id) return "«" .. ns.Title(id) .. "»" end
 
 local function GiverText(id, verb)
     local source = ns.BestSource(verb == "to" and ns.Finishers(id) or ns.Starters(id))
-    if not source then return "No consta quién la da." end
+    if not source then return verb == "to" and "No consta dónde se entrega." or "No consta quién la da." end
     local place = source.spot and (source.spot.zone or ns.MapName(source.spot.map))
     local text
     if source.kind == "item" then
@@ -275,7 +275,11 @@ local function Describe(column, item)
         return text or "", state == "ready" and "ready" or state == "active" and "doing"
             or state == "available" and "go" or "later"
     end
-    if state == "active" or state == "ready" then
+    if item.title then -- no consta en los datos
+        return "Mira su texto en el diario del juego.", state == "ready" and "ready" or "doing"
+    elseif state == "ready" then
+        return GiverText(id, "to"), "ready"
+    elseif state == "active" then
         return ns.Objectives(id)[1] or GiverText(id, "to"), "active"
     elseif item.obstacle then
         return item.obstacle, "later"
@@ -306,8 +310,9 @@ local function GetQuestCard(column, i)
     c.TagBack:SetPoint("TOPLEFT", c.Sub, "BOTTOMLEFT", 0, -4)
     c.Tag = Text(c, "GameFontHighlightSmall")
     c.Tag:SetPoint("LEFT", c.TagBack, "LEFT", 6, 0)
-    c:SetScript("OnClick", function(self) ui.ShowQuest(self.id) end)
+    c:SetScript("OnClick", function(self) if self.id then ui.ShowQuest(self.id) end end)
     c:SetScript("OnEnter", function(self)
+        if not self.id then return end
         self.Fill:SetVertexColor(PARCHMENT_HOVER[1], PARCHMENT_HOVER[2], PARCHMENT_HOVER[3])
         ui.QuestTooltip(self, self.id, self.guess)
     end)
@@ -335,6 +340,7 @@ local function SplitColumns(plan)
         if item.state == "active" or item.state == "ready" then accepted[#accepted + 1] = item
         else AddBefore(item) end
     end
+    for _, item in ipairs(plan.carried) do accepted[#accepted + 1] = item end
     table.sort(before, function(a, b) return order[a] < order[b] end)
     return { before = before, accept = accepted, inside = plan.inside }
 end
@@ -344,9 +350,9 @@ local function RenderColumn(column, items)
     for i, item in ipairs(items) do
         local c = GetQuestCard(column, i)
         local sub, tag = Describe(column.key, item)
-        c.id, c.guess = item.entry.id, item.guess
-        c.Icon:SetTexture(QuestIcon(c.id))
-        c.Title:SetText(ns.Title(c.id))
+        c.id, c.guess = not item.title and item.entry.id or nil, item.guess
+        c.Icon:SetTexture(c.id and QuestIcon(c.id) or KIND_ICON.event)
+        c.Title:SetText(item.title or ns.Title(c.id))
         c.Sub:SetText(sub)
         local height = 6 + c.Title:GetStringHeight() + 2 + c.Sub:GetStringHeight() + 7
         local info = tag and TAGS[tag]

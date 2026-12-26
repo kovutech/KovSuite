@@ -325,6 +325,13 @@ local function RenderPreparation()
         Header(("Ya las llevas aceptadas (%d de %d)"):format(plan.have, plan.total))
         for _, item in ipairs(carried) do AddCarryItem(item) end
     end
+    if #plan.carried > 0 then
+        Header(("También en tu diario: ya no hace falta entrar (%d)"):format(#plan.carried))
+        for _, item in ipairs(plan.carried) do
+            AddLine(Icon(item.state) .. " " .. Color(item.state, item.title or ns.Title(item.entry.id)),
+                { indent = 8, questID = not item.title and item.entry.id or nil })
+        end
+    end
 
     if #plan.groups > 0 then
         Header("Por dónde empezar, por zonas")

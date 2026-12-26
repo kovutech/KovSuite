@@ -405,11 +405,30 @@ function ns.StartsInDungeon(id)
 end
 
 -- Reparte las misiones de la mazmorra. Se calcula una vez por refresco de la ventana.
-local sorted = {}
+local sorted, logged = {}, nil
 local clearStates = ns.ClearCache
 function ns.ClearCache()
     clearStates()
-    sorted = {}
+    sorted, logged = {}, nil
+end
+
+-- Misiones que el propio diario del juego agrupa bajo ese nombre. Las de cabeceras plegadas no salen.
+local function LoggedUnder(norm)
+    if not logged then
+        logged = {}
+        local group
+        for i = 1, C_QuestLog.GetNumQuestLogEntries() or 0 do
+            local info = C_QuestLog.GetInfo(i)
+            if info and info.isHeader then
+                local key = ns.Normalize(info.title or "")
+                logged[key] = logged[key] or {}
+                group = logged[key]
+            elseif info and group and (info.questID or 0) > 0 and not info.isHidden and not info.isTask then
+                group[#group + 1] = info
+            end
+        end
+    end
+    return logged[norm] or {}
 end
 
 local function SortItems(items)
@@ -421,7 +440,8 @@ local function SortItems(items)
     end)
 end
 
-local SECTIONS = { "accept", "before", "inside", "outside", "unsure", "done", "never", "repeatable", "related" }
+-- "carried": están en el diario, pero ya no hay que entrar por ellas (listas para entregar fuera, sobre todo)
+local SECTIONS = { "accept", "carried", "before", "inside", "outside", "unsure", "done", "never", "repeatable", "related" }
 
 -- { accept = { { entry, state, before, via, guess } }, before = …, have = en el diario, total = … }
 local function Sort(dungeon)
@@ -477,7 +497,26 @@ local function Sort(dungeon)
         if InLog(item.state) then result.have = result.have + 1 end
     end
     for _, item in ipairs(loose) do
-        if not used[item.entry.id] then table.insert(result.outside, item) end
+        if not used[item.entry.id] then table.insert(InLog(item.state) and result.carried or result.outside, item) end
+    end
+    -- las que el juego pone en esta mazmorra y los datos no
+    local placed = {}
+    for _, entry in ipairs(dungeon.own) do placed[entry.id] = true end
+    for _, item in ipairs(result.accept) do placed[item.entry.id] = true end
+    for _, info in ipairs(LoggedUnder(dungeon.norm)) do
+        local id = info.questID
+        if not placed[id] and not used[id] then
+            placed[id] = true
+            for i = #result.related, 1, -1 do
+                if result.related[i].entry.id == id then table.remove(result.related, i) end
+            end
+            local entry = ctx.byID[id]
+            table.insert(result.carried, {
+                entry = entry or { id = id, level = info.level or 0, norm = ns.Normalize(info.title or ""), mine = true },
+                state = C_QuestLog.IsComplete(id) and "ready" or "active", before = {},
+                title = not entry and (info.title or ("Misión " .. id)) or nil, -- no consta en los datos: sin ficha
+            })
+        end
     end
     for _, key in ipairs(SECTIONS) do SortItems(result[key]) end
     return result
@@ -589,11 +628,12 @@ local function Obstacle(item)
     return "«" .. ns.Title(first.id) .. "»: " .. (FirstReason(first.id) or "no consta qué falta.")
 end
 
+-- carried: otras de la mazmorra que ya están en el diario; no cuentan para poder entrar
 -- accept, before, inside, outside, unsure: elementos de cada fase; los de before dicen en leads qué abren; los de accept llevan obstacle si no se puede seguir
 -- groups: por dónde empezar, por zona { name, items = { { id, state, source, unsure, leads } } }
 -- pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
 function ns.Prepare(id)
-    local plan = { accept = {}, before = {}, inside = {}, outside = {}, unsure = {}, groups = {}, pending = 0, steps = 0, have = 0, total = 0 }
+    local plan = { accept = {}, carried = {}, before = {}, inside = {}, outside = {}, unsure = {}, groups = {}, pending = 0, steps = 0, have = 0, total = 0 }
     local dungeon = ns.Dungeon(id)
     if not dungeon then return plan end
     local result, groups, tasks, here, steps = Sort(dungeon), {}, {}, ns.PlayerMap(), {}
@@ -630,6 +670,7 @@ function ns.Prepare(id)
             if item.entry.mine then table.insert(plan[key], item) end
         end
     end
+    plan.carried = result.carried
     for _, item in ipairs(plan.accept) do
         plan.total = plan.total + 1
         if InLog(item.state) then
