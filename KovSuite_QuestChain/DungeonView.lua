@@ -77,9 +77,21 @@ end
 local CARD_W, CARD_H, ART_H = 306, 142, 84
 local cards = {}
 
+local READY = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t "
+
+local function LeftText(p)
+    local n = p.left + p.unsure
+    return ("te %s %d por hacer"):format(n == 1 and "queda" or "quedan", n)
+end
+
 local function CountText(count)
-    if not count then return "|cffaaaaaaCalculando…|r" end
-    if count.total == 0 then return "|cffaaaaaaNo hay que llevar ninguna|r" end
+    local p = count and count.progress
+    if not count or (count.total == 0 and p.working and p.left == 0) then return "|cffaaaaaaCalculando…|r" end
+    if p.complete then
+        return READY .. ("|cff6fe06fTodas las misiones completadas (%d)|r"):format(p.done)
+    end
+    if p.none then return "|cffaaaaaaNo constan misiones para tu personaje|r" end
+    if count.total == 0 then return "|cffa9f08aPuedes entrar|r · " .. LeftText(p) end
     local carried = ("llevas %d de %d"):format(count.have, count.total)
     local missing = count.total - count.have
     if missing == 0 then return "|cffa9f08aPuedes entrar|r · " .. carried end
@@ -122,7 +134,8 @@ local function GetCard(i)
     end
     function c:SetCount(count)
         self.Count:SetText(CountText(count))
-        self.Bar:Set(count and count.have or 0, count and count.total or 0)
+        if count and count.progress.complete then self.Bar:Set(1, 1) -- entera y verde
+        else self.Bar:Set(count and count.have or 0, count and count.total or 0) end
     end
     cards[i] = c
     return c
@@ -139,6 +152,37 @@ local function Filtered()
     return near
 end
 
+local function IsComplete(id)
+    local count = counts[id]
+    return count and count.progress.complete or false
+end
+
+-- Coloca las tarjetas del filtro elegido, sin las completadas si se han ocultado
+local function LayoutCards()
+    local hide, all, list = ns.DB().hideComplete, Filtered(), {}
+    for _, dungeon in ipairs(all) do
+        if not (hide and IsComplete(dungeon.id)) then list[#list + 1] = dungeon end
+    end
+    for i, dungeon in ipairs(list) do
+        local c = GetCard(i)
+        c.id = dungeon.id
+        SetArt(c, dungeon.id, CARD_W - 4, ART_H)
+        c.Name:SetText(dungeon.name)
+        c.Level:SetText("nivel " .. dungeon.level)
+        c:SetCount(counts[dungeon.id])
+        c:Paint()
+        c:Show()
+    end
+    for i = #list + 1, #cards do cards[i]:Hide() end
+    picker.Grid:SetHeight(math.max(1, math.ceil(#list / 3) * (CARD_H + 11)))
+    local hidden = #all - #list
+    picker.HideComplete:SetText(not hide and "Ocultar completadas"
+        or hidden > 0 and ("Mostrar completadas (%d)"):format(hidden) or "Mostrar completadas")
+    picker.Empty:SetText(#list > 0 and "" or hidden > 0
+        and "Has completado todas las misiones de esta lista. Pulsa «Mostrar completadas» para verlas."
+        or "No hay ninguna mazmorra cerca de tu nivel. Pulsa «Todas» para verlas.")
+end
+
 local function CreatePicker(parent)
     picker = CreateFrame("Frame", nil, parent)
     picker:SetAllPoints()
@@ -147,6 +191,14 @@ local function CreatePicker(parent)
     title:SetText("¿A dónde vas?")
     local clean = Button(picker, "Limpiar diario", 130, function() ns.Clean.Toggle() end)
     clean:SetPoint("LEFT", title, "RIGHT", 22, 0)
+    -- las completadas se quitan de las tarjetas, sea cual sea el filtro
+    picker.HideComplete = Button(picker, "", 184, function()
+        local db = ns.DB()
+        db.hideComplete = not db.hideComplete
+        picker.Scroll:SetVerticalScroll(0)
+        View.Render(nil)
+    end)
+    picker.HideComplete:SetPoint("LEFT", clean, "RIGHT", 8, 0)
     picker.Filters = {}
     local function SetFilter(key)
         filter = key
@@ -167,39 +219,29 @@ local function CreatePicker(parent)
     picker.Empty:SetPoint("TOPLEFT", 20, -96)
     local note = Text(picker, "GameFontHighlightSmall", View.WIDTH - 60)
     note:SetPoint("BOTTOMLEFT", 18, 13)
-    note:SetText("|cffaaaaaaCada cuadro de la barra es una misión que debes llevar aceptada al entrar.|r")
+    note:SetText("|cffaaaaaaCada cuadro de la barra es una misión que debes llevar aceptada al entrar. Barra verde entera: ya las has completado todas.|r")
     -- los recuentos se calculan poco a poco para no dar tirones
     picker:SetScript("OnUpdate", function()
         if #queue == 0 then return end
         local start = debugprofilestop()
         repeat
-            local card = table.remove(queue, 1)
-            local have, total = ns.DungeonCounts(card.id)
-            counts[card.id] = { have = have, total = total }
-            card:SetCount(counts[card.id])
+            local id = table.remove(queue, 1)
+            local have, total, progress = ns.DungeonCounts(id)
+            counts[id] = { have = have, total = total, progress = progress }
+            for _, card in ipairs(cards) do
+                if card.id == id and card:IsShown() then card:SetCount(counts[id]) end
+            end
         until #queue == 0 or debugprofilestop() - start > COUNT_MS
+        if #queue == 0 then LayoutCards() end -- ya se sabe cuáles están completadas
     end)
 end
 
 local function RenderPicker()
     local list = Filtered()
     for key, b in pairs(picker.Filters) do b:SetEnabled(key ~= filter) end
+    LayoutCards()
     wipe(queue)
-    for i, dungeon in ipairs(list) do
-        local c = GetCard(i)
-        c.id = dungeon.id
-        SetArt(c, dungeon.id, CARD_W - 4, ART_H)
-        c.Name:SetText(dungeon.name)
-        c.Level:SetText("nivel " .. dungeon.level)
-        c:SetCount(counts[dungeon.id])
-        c:Paint()
-        c:Show()
-        queue[i] = c
-    end
-    for i = #list + 1, #cards do cards[i]:Hide() end
-    picker.Grid:SetHeight(math.max(1, math.ceil(#list / 3) * (CARD_H + 11)))
-    picker.Empty:SetText(ns.dungeonError or #list == 0
-        and "No hay ninguna mazmorra cerca de tu nivel. Pulsa «Todas» para verlas." or "")
+    for i, dungeon in ipairs(list) do queue[i] = dungeon.id end -- también las ocultas: pueden dejar de estar completas
 end
 
 ---------------------------------------------------------------------
@@ -345,7 +387,7 @@ local function SplitColumns(plan)
     return { before = before, accept = accepted, inside = plan.inside }
 end
 
-local function RenderColumn(column, items)
+local function RenderColumn(column, items, complete)
     local y = 0
     for i, item in ipairs(items) do
         local c = GetQuestCard(column, i)
@@ -374,6 +416,7 @@ local function RenderColumn(column, items)
     for i = #items + 1, #column.cards do column.cards[i]:Hide() end
     column.List:SetHeight(math.max(y, 1))
     column.Empty:SetShown(#items == 0)
+    column.Empty:SetText(complete and "|cff6fe06fYa las has completado.|r" or column.emptyText)
     column.Title:SetText(("%s (%d)"):format(column.title, #items))
 end
 
@@ -490,7 +533,7 @@ local function CreatePage(parent)
         col.Scroll:SetPoint("BOTTOMRIGHT", -27, 8)
         col.Empty = Text(col, "GameFontHighlight", COL_W - 30)
         col.Empty:SetPoint("TOPLEFT", 14, -58)
-        col.Empty:SetText(info.empty)
+        col.emptyText = info.empty
         if i < #COLUMNS then
             local arrow = page:CreateTexture(nil, "ARTWORK")
             arrow:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
@@ -520,7 +563,7 @@ local function TaskText(task)
     return verb .. Quoted(task.id)
 end
 
-local function RenderRoute(dungeon, plan)
+local function RenderRoute(dungeon, plan, complete)
     local n = 0
     local function Stop(name, task, tips, spot, spotTitle, list)
         n = n + 1
@@ -547,7 +590,7 @@ local function RenderRoute(dungeon, plan)
             #group.items == 1 and TaskText(first) or ("%d misiones"):format(#group.items), tips,
             first.source and first.source.spot, ns.Title(first.id), active and "plan" or nil)
     end
-    Stop(dungeon.name, plan.total == 0 and "Entra cuando quieras" or plan.total == 1 and "Entra con la misión"
+    Stop(dungeon.name, complete and "Misiones completadas" or plan.total == 0 and "Entra cuando quieras" or plan.total == 1 and "Entra con la misión"
         or ("Entra con las %d"):format(plan.total), { "La entrada de la mazmorra." }, page.entrance, page.entranceTitle)
     for i = n + 1, STOPS do page.Stops[i]:Hide() end
 end
@@ -591,7 +634,12 @@ local function RenderPage(id)
     local first = dungeon.entrances[1]
     local where = first and (first.zone or ns.MapName(first.map))
     head.Info:SetText(("Misiones de nivel %d%s"):format(dungeon.level, where and " · Entrada en " .. where or ""))
-    if plan.pending > 0 then
+    local progress = ns.DungeonProgress(id)
+    if progress.complete then
+        head.Verdict:SetText(READY .. "|cff6fe06fHas completado todas las misiones|r")
+    elseif progress.none then
+        head.Verdict:SetText("|cffccccccNo constan misiones para tu personaje|r")
+    elseif plan.pending > 0 then
         head.Verdict:SetText(("|cffffcf5aEspera antes de entrar: te %s %d %s|r"):format(
             plan.pending == 1 and "falta" or "faltan", plan.pending, plan.pending == 1 and "misión" or "misiones"))
     elseif plan.total > 0 then
@@ -599,17 +647,22 @@ local function RenderPage(id)
     else
         head.Verdict:SetText("|cffa9f08aPuedes entrar: no hay que llevar ninguna|r")
     end
-    head.Bar:Set(plan.have, plan.total)
+    if progress.complete then head.Bar:Set(1, 1) else head.Bar:Set(plan.have, plan.total) end
     local count = plan.total > 1 and ("Llevas %d de las %d que debes tener aceptadas"):format(plan.have, plan.total)
         or plan.total == 1 and (plan.have == 1 and "Ya llevas la única que hace falta" or "Solo tienes que llevar una") or ""
+    if progress.complete then
+        count = progress.done == 1 and "1 misión completada" or ("%d misiones completadas"):format(progress.done)
+    elseif plan.total == 0 and progress.left + progress.unsure > 0 then
+        count = ("Completadas: %d · %s"):format(progress.done, LeftText(progress))
+    end
     if #plan.unsure > 0 then
         count = count .. (count ~= "" and " · " or "") .. ("%d sin datos suficientes"):format(#plan.unsure)
     end
     head.Count:SetText(count)
 
     local columns = SplitColumns(plan)
-    for _, col in ipairs(page.Columns) do RenderColumn(col, columns[col.key]) end
-    RenderRoute(dungeon, plan)
+    for _, col in ipairs(page.Columns) do RenderColumn(col, columns[col.key], progress.complete) end
+    RenderRoute(dungeon, plan, progress.complete)
     RenderChips(id)
 end
 

@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Sin publicar]
+- KovSuite_QuestChain: en Mazmorras, cada tarjeta y la pantalla de cada mazmorra o banda dicen en verde si ya has completado todas sus misiones. Antes salía «No hay que llevar ninguna» tanto si estaban hechas como si quedaban otras por hacer dentro; ahora dice cuántas te quedan. Las que no tienen misiones para tu personaje también lo dicen. Con el botón «Ocultar completadas» se quitan de las tarjetas, y se recuerda.
 - Nuevo módulo KovSuite_Disenchant (antes KovGoldSuite 0.1.0): busca en la subasta equipo que da beneficio al desencantarlo, lo compra con un clic y lleva un registro de lo ganado. Recoge solo el historial de KovGoldSuite si sigue activado. `/kgs` y botón en el minimapa.
 - KovSuite_Disenchant y KovSuite_AuctionGSI: comparten el sitio junto a la subasta con dos pestañas, «Mejorar equipo» y «Ganar oro». Desencantar estrena el estilo común: una tarjeta por oportunidad con una barra de lo peor a lo mejor que puede salir, filtros plegables, y Tramos, Precios y Esencias dentro del mismo panel. El registro enseña arriba lo ganado en total.
 - KovSuite_QuestChain: la pantalla de cada mazmorra enseña todas las misiones suyas que llevas en el diario, también las listas para entregar, que antes solo se contaban en «Fuera», y las que no constan en los datos.

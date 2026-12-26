@@ -5,7 +5,7 @@
 local ADDON_NAME, ns = ...
 
 local DEFAULTS = {
-    hideDone = false, onlyMine = true,
+    hideDone = false, onlyMine = true, hideComplete = false,
     minimap = true, minimapAngle = 200, dungeonMinimap = true, dungeonMinimapAngle = 225, scale = 1,
 }
 local Module = KovSuite:RegisterModule("QuestChain", DEFAULTS)
@@ -327,6 +327,9 @@ local EVENTS = {}
 for _, sort in ipairs({ -404, -402, -378, -376, -375, -374, -370, -369, -368, -366, -365, -364, -41, -22, -21 }) do
     EVENTS[sort] = true
 end
+
+-- Solo se ofrece durante una festividad o evento
+function ns.IsEvent(id) return EVENTS[Q.Get(id, "zoneOrSort")] == true end
 
 ---------------------------------------------------------------------
 -- Requisitos y estado

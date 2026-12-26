@@ -522,12 +522,71 @@ local function Sort(dungeon)
     return result
 end
 
--- Para las tarjetas: cuántas hay que llevar aceptadas y cuántas llevas ya
+-- Las que no todos los personajes pueden hacer (profesión, hechizo) o solo salen en una festividad:
+-- sin cogerlas, no impiden dar la mazmorra por completada
+local function Optional(id)
+    for _, field in ipairs({ "requiredSkill", "requiredSpecialization", "requiredSpell" }) do
+        local value = ctx.Q.Get(id, field)
+        if value and value ~= 0 then return true end
+    end
+    return ns.IsEvent(id)
+end
+
+-- Depende de otra que ya no se puede hacer
+local function Unreachable(id)
+    for _, step in ipairs(ns.Path(id)) do
+        if step.id ~= id and not step.done and step.state == "never" then return true end
+    end
+    return false
+end
+
+-- Cuántas misiones de la mazmorra has completado y cuántas te quedan:
+--   done · left · unsure (quedan, pero no consta quién las da) · complete (hechas todas; con alguna sin datos, no se da por hecha)
+--   none (no hay ninguna para tu personaje) · working (aún se buscan las de otras zonas que se hacen dentro)
+-- No cuentan las repetibles ni las que tu personaje no puede hacer.
+function ns.DungeonProgress(id)
+    local dungeon = ns.Dungeon(id)
+    if not dungeon then return { done = 0, left = 0, unsure = 0 } end
+    local result = Sort(dungeon)
+    if result.progress then return result.progress end
+    local p, unsure = { done = 0, left = 0, unsure = 0, working = ns.relatedState == "working" }, {}
+    for _, item in ipairs(result.unsure) do unsure[item.entry.id] = true end
+    local function Count(entry)
+        local state = ns.State(entry.id)
+        if InLog(state) then
+            p.left = p.left + 1
+        elseif not entry.mine or entry.repeatable or state == "never" then
+            return
+        elseif state == "done" then
+            p.done = p.done + 1
+        elseif Optional(entry.id) or Unreachable(entry.id) then
+            return
+        elseif unsure[entry.id] then
+            p.unsure = p.unsure + 1
+        else
+            p.left = p.left + 1
+        end
+    end
+    for _, entry in ipairs(dungeon.own) do Count(entry) end
+    for _, entry in ipairs(dungeon.related) do
+        local work, _, guess = Work(entry.id, dungeon.id)
+        if work == "inside" and not guess then Count(entry) end
+    end
+    for _, item in ipairs(result.carried) do
+        if item.title then p.left = p.left + 1 end -- en el diario, pero no consta en los datos
+    end
+    p.complete = not p.working and p.left == 0 and p.unsure == 0 and p.done > 0
+    p.none = not p.working and p.left == 0 and p.done == 0 and p.unsure == 0
+    result.progress = p
+    return p
+end
+
+-- Para las tarjetas: cuántas hay que llevar aceptadas, cuántas llevas ya y lo completado
 function ns.DungeonCounts(id)
     local dungeon = ns.Dungeon(id)
-    if not dungeon then return 0, 0 end
+    if not dungeon then return 0, 0, ns.DungeonProgress(id) end
     local result = Sort(dungeon)
-    return result.have, result.total
+    return result.have, result.total, ns.DungeonProgress(id)
 end
 
 -- Qué hay que hacer: "collect" (con el objeto), "kill", "object", "talk" o "event"

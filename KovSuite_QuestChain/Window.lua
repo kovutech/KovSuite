@@ -292,7 +292,12 @@ local function RenderPreparation()
     local plan = ns.Prepare(currentDungeon)
     AddLine("Prepárate para " .. dungeon.name, { font = "GameFontNormalLarge" })
     local verdict
-    if plan.total == 0 then
+    local progress = ns.DungeonProgress(currentDungeon)
+    if progress.complete then
+        verdict = ("|cff33ff33Has completado todas las misiones (%d).|r"):format(progress.done)
+    elseif progress.none then
+        verdict = Muted("No constan misiones para tu personaje.")
+    elseif plan.total == 0 then
         verdict = "|cff33ff33No tienes que llevar ninguna misión aceptada para entrar.|r"
     elseif plan.pending == 0 then
         verdict = "|cff33ff33Puedes entrar: ya llevas todas las misiones que se hacen dentro.|r"
