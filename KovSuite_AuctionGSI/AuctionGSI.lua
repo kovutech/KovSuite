@@ -12,12 +12,17 @@
 -- lo vuelve a apagar, así que no se gasta CPU mientras se escanea.
 -- ============================================================
 
+local _, ns = ...
+local S = KovSuite.Style
+local C = S.COLORS
+
 -- Configuración guardada a través de KovSuite_Core (KovSuiteDB.modules.AuctionGSI)
 local DEFAULTS = {
     percent = false,
     autoLoad = true,
     -- "Mejor arma" / "Mejor armadura": niveles por debajo del tuyo que se incluyen
     levelRange = 5,
+    maxGold = 0, -- oro máximo para esos dos botones; 0 = sin límite
     -- última ordenación propia elegida (se recupera al abrir la AH y en cada búsqueda)
     sortActive = false, sortKind = "gsi", sortDesc = true,
 }
@@ -27,6 +32,11 @@ local MAX_LEVEL_RANGE = 20
 local function LevelRange()
     local n = tonumber(DB().levelRange) or DEFAULTS.levelRange
     return math.max(0, math.min(MAX_LEVEL_RANGE, math.floor(n)))
+end
+
+function ns.MaxCopper()
+    local n = tonumber(DB().maxGold) or 0
+    return n > 0 and n * 10000 or nil
 end
 
 local PREFIX = "|cff33ff99KovSuite AuctionGSI|r "
@@ -216,9 +226,11 @@ end
 -- ------------------------------------------------------------
 -- Formato
 -- ------------------------------------------------------------
-local GREEN, RED, GREY = "|cff26ff26", "|cffff3838", "|cff888888"
+local ON_WOOD = { up = "|cff26ff26", down = "|cffff5a48", none = "|cffa89a86" }
+local ON_PARCHMENT = { up = "|cff1f5c2a", down = "|cff8c2e1c", none = "|cff5c4029" }
 
-local function FormatRating(rt)
+local function FormatRating(rt, colors)
+    local GREEN, RED, GREY = colors.up, colors.down, colors.none
     if rt == nil then return GREY .. "…|r" end
     if rt == false then return "" end
     local d = rt.delta
@@ -247,9 +259,7 @@ local bestRow = {}                -- [clave del objeto] = ranura: el de más GSI
 -- Clave estable de una fila: el objeto que contiene, no su tabla. Volver al orden
 -- del servidor (GetBrowseResults) devuelve tablas nuevas para los mismos objetos.
 local function RowKey(rowData)
-    local k = rowData and rowData.itemKey
-    if not (k and k.itemID) then return nil end
-    return k.itemID .. ":" .. (k.itemLevel or 0) .. ":" .. (k.itemSuffix or 0)
+    return ns.KeyOf(rowData and rowData.itemKey)
 end
 
 -- Ranura de un objeto (INVTYPE_*). Las variantes de una misma ranura se juntan.
@@ -400,6 +410,30 @@ end
 
 -- Repinta las celdas de la franja (se define al crearla, más abajo)
 local RefreshCells = function() end
+function ns.RefreshCells() RefreshCells() end
+
+-- Límite de precio (en cobre) de la búsqueda actual; solo lo ponen «Arma» y «Armadura».
+-- La casa de subastas no filtra por precio: se quitan de la lista los que se pasan. Esas
+-- búsquedas llegan de más barato a más caro, así que al ver uno caro ya no se piden más.
+local priceLimit, limitReached = nil, false
+
+local function ApplyLimit()
+    local res = browse and browse.browseResults
+    if not (priceLimit and res) then return end
+    local kept = 0
+    for i = 1, #res do
+        local r = res[i]
+        local price = r.minPrice or 0
+        if price > priceLimit then limitReached = true end
+        res[i] = nil
+        if price > 0 and price <= priceLimit then
+            kept = kept + 1
+            res[kept] = r
+        end
+    end
+    statsDirty = true
+    if itemList and itemList.DirtyScrollFrame then itemList:DirtyScrollFrame() end
+end
 
 local function SortResults()
     if not comparing then return end -- sin valores no hay nada que ordenar
@@ -441,6 +475,7 @@ local StartCompare, SearchBest -- definidas más abajo
 
 -- ¿El servidor ya ha enviado todos los resultados de la búsqueda?
 local function HasFullResults()
+    if priceLimit and limitReached then return true end -- lo que falta es más caro
     if C_AuctionHouse and C_AuctionHouse.HasFullBrowseResults then
         local ok, full = pcall(C_AuctionHouse.HasFullBrowseResults)
         if ok then return full end
@@ -448,42 +483,42 @@ local function HasFullResults()
     return true -- sin API: no hay forma de pedir más
 end
 
--- Ventana pequeña a la derecha de la casa de subastas
+-- Panel a la derecha de la franja, con su misma altura
+local PANEL_W, PANEL_MIN_H, INNER = 252, 452, 232
+local INK_LIGHT = { 1, 1, 1 }
+
 local function CreateProgress()
     local ahf = _G.AuctionHouseFrame
     if panel or not (ahf and browse) then return end
 
     local ok, p = pcall(CreateFrame, "Frame", "KovSuiteAGPanel", ahf, "BackdropTemplate")
     if not ok then p = CreateFrame("Frame", "KovSuiteAGPanel", ahf) end
-    p:SetSize(230, 156)
+    p:SetSize(PANEL_W, PANEL_MIN_H)
     if cols then
         p:SetPoint("TOPLEFT", cols, "TOPRIGHT", 2, 0)
+        local function Match() p:SetHeight(math.max(PANEL_MIN_H, cols:GetHeight() or 0)) end
+        cols:HookScript("OnSizeChanged", Match)
+        cols:HookScript("OnShow", Match)
+        Match()
     else
         p:SetPoint("TOPLEFT", ahf, "TOPRIGHT", 4, -30)
     end
     p:SetFrameStrata(ahf:GetFrameStrata())
-    if p.SetBackdrop then
-        p:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8X8", -- color sólido: la textura de tooltip transparenta
-            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-            tile = true, tileSize = 16, edgeSize = 14,
-            insets = { left = 3, right = 3, top = 3, bottom = 3 },
-        })
-        p:SetBackdropColor(0.04, 0.04, 0.05, 0.97)
-    else
-        local bg = p:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        bg:SetColorTexture(0.04, 0.04, 0.05, 0.97)
-    end
+    p:EnableMouse(true)
+    S.Wood(p)
 
+    local titleBar = S.Block(p, "BORDER", C.strip[1], C.strip[2], C.strip[3])
+    titleBar:SetPoint("TOPLEFT", 4, -4)
+    titleBar:SetPoint("TOPRIGHT", -4, -4)
+    titleBar:SetHeight(24)
     p.Title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    p.Title:SetPoint("TOP", 0, -8)
-    p.Title:SetText("Cálculo GSI")
+    p.Title:SetPoint("LEFT", titleBar, 8, 0)
+    p.Title:SetText("KovSuite Subastas")
 
     -- Botón de información (esquina superior derecha): la ayuda sale al pasar el ratón
     local info = CreateFrame("Button", "KovSuiteAGInfoButton", p)
     info:SetSize(18, 18)
-    info:SetPoint("TOPRIGHT", -6, -6)
+    info:SetPoint("TOPRIGHT", -8, -7)
     info:SetNormalTexture("Interface\\Common\\help-i")
     info:SetHighlightTexture("Interface\\Common\\help-i", "ADD")
     if not info:GetNormalTexture() or not info:GetNormalTexture():GetTexture() then
@@ -496,20 +531,24 @@ local function CreateProgress()
         local function Head(text) T:AddLine(" "); T:AddLine(text, 1, 0.82, 0) end
         local function Body(text) T:AddLine(text, 1, 1, 1, true) end
         T:SetOwner(self, "ANCHOR_RIGHT")
-        T:SetText("Cálculo GSI: cómo funciona")
-        Body("Compara cada resultado de la casa de subastas con lo que llevas puesto, usando GearSetImprover y el conjunto que aparece bajo el título.")
+        T:SetText("KovSuite Subastas: cómo funciona")
+        Body("Compara cada resultado de la casa de subastas con lo que llevas puesto, usando GearSetImprover y el conjunto que aparece en la cabecera.")
         Head("Comparar")
         Body("Púlsalo después de hacer una búsqueda: calcula GSI y Ratio de todos los resultados, cargándolos sin que tengas que hacer scroll. Cada búsqueda nueva lo apaga, así que hay que volver a pulsarlo.")
-        Head("Mejor arma / Mejor armadura")
+        Head("Buscar lo mejor: Arma / Armadura")
         Body(("Buscan solo lo que puedes llevar, de tu nivel hasta %d niveles menos (/kag rango <n> para cambiarlo), y comparan solos: lo mejor queda arriba. Armadura incluye anillos, collares, capas y escudos."):format(LevelRange()))
+        Head("Oro máximo")
+        Body("Con Arma y Armadura, deja solo los objetos que cuestan eso o menos. Una unidad es un oro; vacío o 0, sin límite.")
+        Head("Comprar")
+        Body("Haz clic en la fila de un objeto, sobre su GSI o su Ratio. Se consulta su subasta más barata en ese momento, y el botón dice lo que vas a pagar.")
         Head("Columna GSI")
         Body("Cuánto mejora (verde) o empeora (rojo) cada objeto frente a lo que llevas. /kag porcentaje lo muestra en %.")
         Head("Columna Ratio")
         Body("Puntos de GSI por cada oro que cuesta: cuanto mayor, mejor compra. Verde es el mejor ratio y rojo el peor, entre los resultados cargados. Solo sale en los objetos que mejoran.")
         Head("Ordenar")
         Body("Clic en la cabecera GSI o Ratio: de mayor a menor, luego de menor a mayor, y otro clic lo quita.")
-        Head("Objetos iluminados")
-        Body("La estrella y el fondo dorado marcan el objeto que más mejora GSI de cada ranura (peto, brazales, anillo, escudo, arma de una mano…). Si nada mejora una ranura, no se marca ninguno.")
+        Head("Objetos destacados")
+        Body("La estrella y el fondo de pergamino marcan el objeto que más mejora GSI de cada ranura (peto, brazales, anillo, escudo, arma de una mano…). Si nada mejora una ranura, no se marca ninguno.")
         Head("Barra de progreso")
         Body("Resultados calculados / resultados cargados. Se pone verde cuando están todos cargados del servidor y calculados.")
         T:Show()
@@ -517,91 +556,120 @@ local function CreateProgress()
     info:SetScript("OnLeave", function() GameTooltip:Hide() end)
     p.InfoButton = info
 
-    -- Conjunto con el que compara GSI
-    p.SetName = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    p.SetName:SetPoint("TOP", p.Title, "BOTTOM", 0, -3)
-    p.SetName:SetWidth(216)
-    p.SetName:SetWordWrap(false)
+    -- Conjunto con el que compara GSI. Ilustración: ID de una pantalla de carga de Forever
+    local head = S.Head(p, 28, 60, 7963778, 190)
+    local with = S.Text(head, "GameFontHighlightSmall", 150)
+    with:SetPoint("TOPLEFT", 8, -9)
+    with:SetText("Comparas con")
+    p.SetName = S.Text(head, "GameFontNormal", 150, nil, 2)
+    p.SetName:SetPoint("TOPLEFT", with, "BOTTOMLEFT", 0, -4)
 
+    local count = S.Text(p, "GameFontHighlightSmall", INNER, nil, 1)
+    count:SetPoint("TOPLEFT", 10, -96)
     local bar = CreateFrame("StatusBar", nil, p)
-    bar:SetSize(206, 10)
-    bar:SetPoint("TOP", p.SetName, "BOTTOM", 0, -6)
-    bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetSize(INNER, 9)
+    bar:SetPoint("TOPLEFT", 10, -112)
+    bar:SetStatusBarTexture(S.WHITE)
     bar:SetMinMaxValues(0, 1)
     bar:SetValue(0)
-    local bbg = bar:CreateTexture(nil, "BACKGROUND")
+    local bbg = S.Block(bar, "BACKGROUND", 0.05, 0.03, 0.02)
     bbg:SetPoint("TOPLEFT", -1, 1)
     bbg:SetPoint("BOTTOMRIGHT", 1, -1)
-    bbg:SetColorTexture(0.15, 0.15, 0.15, 1)
+    bar.Count = count
 
-    bar.Count = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    bar.Count:SetPoint("TOP", bar, "BOTTOM", 0, -4)
-
-    local btn = CreateFrame("Button", "KovSuiteAGCompareButton", p, "UIPanelButtonTemplate")
-    btn:SetSize(212, 22)
-    btn:SetPoint("TOP", bar.Count, "BOTTOM", 0, -6)
-    btn:SetText("Comparar")
-    btn:SetScript("OnClick", function() StartCompare() end)
-    btn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Comparar")
-        GameTooltip:AddLine("Calcula GSI y Ratio de los resultados de esta búsqueda.", 1, 1, 1, true)
-        GameTooltip:AddLine("Al hacer otra búsqueda hay que volver a pulsarlo.", 1, 0.82, 0, true)
-        GameTooltip:Show()
-    end)
-    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    p.CompareButton = btn
-
-    -- Buscar lo mejor que puedes llevar: de tu nivel hasta LevelRange() por debajo
-    local function BestButton(name, text, kind, title, what)
-        local b = CreateFrame("Button", name, p, "UIPanelButtonTemplate")
-        b:SetSize(106, 22)
-        b:SetText(text)
-        b:SetScript("OnClick", function() SearchBest(kind) end)
+    local function Tip(b, title, ...)
+        local lines = { ... }
         b:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetText(title)
-            GameTooltip:AddLine(("Busca %s que puedes llevar, de nivel requerido entre tu nivel y %d menos."):format(what, LevelRange()), 1, 1, 1, true)
-            GameTooltip:AddLine("Después compara todos los resultados y los ordena por GSI, el mejor arriba.", 1, 0.82, 0, true)
-            GameTooltip:AddLine("/kag rango <n> cambia cuántos niveles por debajo se incluyen.", 0.6, 0.6, 0.6, true)
+            for _, line in ipairs(lines) do
+                GameTooltip:AddLine(type(line) == "function" and line() or line, 1, 1, 1, true)
+            end
             GameTooltip:Show()
         end)
         b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    local btn = S.FlatButton(p, INNER, 28)
+    btn:SetPoint("TOPLEFT", 10, -128)
+    btn:SetLook("Comparar", C.red, INK_LIGHT)
+    btn:SetScript("OnClick", function() StartCompare() end)
+    Tip(btn, "Comparar", "Calcula GSI y Ratio de los resultados de esta búsqueda.",
+        "Al hacer otra búsqueda hay que volver a pulsarlo.")
+    p.CompareButton = btn
+
+    -- Buscar lo mejor que puedes llevar: de tu nivel hasta LevelRange() por debajo
+    local best = CreateFrame("Frame", nil, p)
+    best:SetPoint("TOPLEFT", 10, -164)
+    best:SetSize(INNER, 122)
+    S.Block(best, "BACKGROUND", C.parchment[1], C.parchment[2], C.parchment[3]):SetAllPoints()
+    local title = S.Text(best, "GameFontNormal", INNER - 16, C.ink)
+    title:SetPoint("TOPLEFT", 8, -8)
+    title:SetText("Buscar lo mejor")
+    p.BestLabel = S.Text(best, "GameFontNormalSmall", INNER - 16, C.inkSoft, 1)
+    p.BestLabel:SetPoint("TOPLEFT", 8, -26)
+
+    local label = S.Text(best, "GameFontNormal", nil, C.ink)
+    label:SetPoint("TOPLEFT", 8, -53)
+    label:SetText("Oro máximo")
+    local box = CreateFrame("EditBox", "KovSuiteAGMaxGold", best)
+    box:SetSize(100, 26)
+    box:SetPoint("TOPRIGHT", -8, -46)
+    S.Block(box, "BACKGROUND", C.brown[1], C.brown[2], C.brown[3]):SetAllPoints()
+    local paper = S.Block(box, "BORDER", 1, 0.97, 0.89)
+    paper:SetPoint("TOPLEFT", 1, -1)
+    paper:SetPoint("BOTTOMRIGHT", -1, 1)
+    box:SetFontObject("GameFontNormal")
+    box:SetTextColor(C.ink[1], C.ink[2], C.ink[3])
+    box:SetShadowColor(0, 0, 0, 0)
+    box:SetJustifyH("RIGHT")
+    box:SetTextInsets(6, 8, 0, 0)
+    box:SetAutoFocus(false)
+    box:SetNumeric(true)
+    box:SetMaxLetters(6)
+    local empty = S.Text(box, "GameFontNormal", nil, C.inkSoft)
+    empty:SetPoint("RIGHT", -8, 0)
+    empty:SetText("Sin límite")
+    local function ShowEmpty() empty:SetShown((box:GetText() or "") == "" and not box:HasFocus()) end
+    local saved = tonumber(DB().maxGold) or 0
+    box:SetText(saved > 0 and tostring(saved) or "")
+    box:SetScript("OnTextChanged", function(self)
+        if Module.db then Module.db.maxGold = tonumber(self:GetText()) or 0 end
+        ShowEmpty()
+    end)
+    box:SetScript("OnEditFocusGained", ShowEmpty)
+    box:SetScript("OnEditFocusLost", ShowEmpty)
+    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    Tip(box, "Oro máximo", "Arma y Armadura dejan solo los objetos que cuestan eso o menos. Una unidad es un oro.",
+        "Vacío o 0: sin límite.")
+    ShowEmpty()
+
+    local function BestButton(name, text, kind, color, what)
+        local b = S.FlatButton(best, (INNER - 22) / 2, 28)
+        _G[name] = b
+        b:SetLook(text, color, INK_LIGHT)
+        b:SetScript("OnClick", function() box:ClearFocus() SearchBest(kind) end)
+        Tip(b, text, function()
+            return ("Busca %s que puedes llevar, de nivel requerido entre tu nivel y %d menos."):format(what, LevelRange())
+        end, "Después compara todos los resultados y los ordena por GSI, el mejor arriba.",
+            "/kag rango <n> cambia cuántos niveles por debajo se incluyen.")
         return b
     end
-    -- rótulo de la sección con una línea a cada lado
-    p.BestLabel = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    p.BestLabel:SetPoint("CENTER", btn, "BOTTOM", 0, -14)
-    -- las dos líneas comparten la misma altura que el centro del rótulo
-    local function Line(edge, labelEdge, x)
-        local t = p:CreateTexture(nil, "ARTWORK")
-        t:SetColorTexture(1, 0.82, 0, 0.35)
-        t:SetHeight(1)
-        t:SetPoint(edge, btn, "BOTTOM" .. edge, 0, -14)
-        t:SetPoint(labelEdge, p.BestLabel, edge, x, 0)
-        return t
-    end
-    p.BestLineL = Line("LEFT", "RIGHT", -6)
-    p.BestLineR = Line("RIGHT", "LEFT", 6)
+    p.WeaponButton = BestButton("KovSuiteAGBestWeaponButton", "Arma", "weapon", C.blue, "armas")
+    p.WeaponButton:SetPoint("BOTTOMLEFT", 8, 8)
+    p.ArmorButton = BestButton("KovSuiteAGBestArmorButton", "Armadura", "armor", C.brown,
+        "armaduras (también anillos, collares, capas…)")
+    p.ArmorButton:SetPoint("BOTTOMRIGHT", -8, 8)
 
-    p.WeaponButton = BestButton("KovSuiteAGBestWeaponButton", "Mejor arma", "weapon", "Mejor arma", "armas")
-    p.WeaponButton:SetPoint("TOPRIGHT", btn, "BOTTOM", -2, -24)
-    p.ArmorButton = BestButton("KovSuiteAGBestArmorButton", "Mejor armadura", "armor", "Mejor armadura", "armaduras (también anillos, collares, capas…)")
-    p.ArmorButton:SetPoint("TOPLEFT", btn, "BOTTOM", 2, -24)
-
-    p:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Cálculo GSI")
-        GameTooltip:AddLine("Pulsa Comparar para calcular los resultados de la búsqueda actual.", 1, 1, 1, true)
-        GameTooltip:AddLine("Resultados con su valor GSI ya calculado / resultados cargados.", 1, 1, 1, true)
-        GameTooltip:AddLine("Verde: todos los resultados cargados del servidor y calculados.", 1, 0.82, 0, true)
-        GameTooltip:Show()
-    end)
-    p:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- Comprar el objeto elegido: ocupa el resto del panel
+    local buy = ns.CreateBuyCard(p, INNER)
+    buy:SetPoint("TOPLEFT", 10, -294)
+    buy:SetPoint("BOTTOM", 0, 10)
 
     -- Solo en la pestaña Comprar
     browse:HookScript("OnShow", function() p:Show() end)
-    browse:HookScript("OnHide", function() p:Hide() end)
+    browse:HookScript("OnHide", function() p:Hide() ns.ClearSelection() end)
     if not browse:IsShown() then p:Hide() end
 
     panel, progress = p, bar
@@ -621,12 +689,12 @@ local function UpdateProgress()
     if not progress then return end
     panel.SetName:SetText(ComparedSetText())
     local level = (UnitLevel and UnitLevel("player")) or 1
-    panel.BestLabel:SetText(("Buscar lo mejor · nivel %d–%d"):format(math.max(1, level - LevelRange()), level))
+    panel.BestLabel:SetText(("Lo que puedes llevar, de nivel %d a %d"):format(math.max(1, level - LevelRange()), level))
     if not comparing then
         progress:SetMinMaxValues(0, 1)
         progress:SetValue(0)
         progress:SetStatusBarColor(1, 0.82, 0)
-        progress.Count:SetText("|cffaaaaaaPulsa Comparar para calcular|r")
+        progress.Count:SetText("|cffffd76aPulsa Comparar para calcular|r")
         return
     end
     local res = browse and browse.browseResults
@@ -648,8 +716,15 @@ local function UpdateProgress()
     else
         progress:SetStatusBarColor(1, 0.82, 0)
     end
-    local text = done .. "/" .. total
-    if not full then text = text .. "  |cffaaaaaa(cargando del servidor…)|r" end
+    local text = ("%d de %d"):format(done, total)
+    if total == 0 and full then
+        text = "Ningún resultado"
+    elseif done >= total and full then
+        text = "|cffa9f08aTodo calculado|r · " .. text
+    elseif not full then
+        text = "Cargando… " .. text
+    end
+    if priceLimit then text = text .. (" · hasta %d de oro"):format(priceLimit / 10000) end
     progress.Count:SetText(text)
 end
 
@@ -698,6 +773,8 @@ local autoCompare = false
 local function StopCompare()
     comparing = false
     autoCompare = false
+    priceLimit, limitReached = nil, false
+    ns.ClearSelection()
     wipe(queue); wipe(queued); wipe(attempts)
     worker:Hide()
     statsDirty = true
@@ -752,11 +829,13 @@ SearchBest = function(kind)
 
     -- después de enviarla: el gancho de SendBrowseQuery acaba de apagarlo todo
     autoCompare = true
+    priceLimit, limitReached = ns.MaxCopper(), false
     sortActive, sortKind, sortDesc = true, "gsi", true
     SaveSort()
     UpdateArrow()
-    Print(("Buscando %s de nivel %d a %d que puedes llevar…"):format(
-        kind == "weapon" and "armas" or "armaduras", query.minLevel, query.maxLevel))
+    Print(("Buscando %s de nivel %d a %d que puedes llevar%s…"):format(
+        kind == "weapon" and "armas" or "armaduras", query.minLevel, query.maxLevel,
+        priceLimit and (", hasta %d de oro"):format(priceLimit / 10000) or ""))
 end
 
 local function TurnSortOff()
@@ -766,7 +845,7 @@ local function TurnSortOff()
     -- volver al orden que dio el servidor
     if browse and C_AuctionHouse and C_AuctionHouse.GetBrowseResults and C_AuctionHouse.HasSearchResults ~= false then
         local ok, res = pcall(C_AuctionHouse.GetBrowseResults)
-        if ok and type(res) == "table" then browse.browseResults = res end
+        if ok and type(res) == "table" then browse.browseResults = res; ApplyLimit() end
     end
     statsDirty = true -- filas nuevas: recalcular degradado y marcas
     if itemList and itemList.DirtyScrollFrame then itemList:DirtyScrollFrame() end
@@ -794,12 +873,12 @@ end
 -- bloquea el clic derecho en las bolsas (p. ej. la piedra de hogar).
 -- Las celdas se colocan a la altura de cada fila visible en cada fotograma.
 -- ------------------------------------------------------------
-local COL_GSI_W, COL_RATIO_W, PAD, HEADER_H = 58, 62, 6, 19
+local COL_GSI_W, COL_RATIO_W, PAD, HEADER_H, TITLE_H = 62, 58, 6, 19, 24
 local STRIP_W = PAD + COL_GSI_W + PAD + COL_RATIO_W + PAD
 local cells = {}
 
 local function NewCell(i)
-    local f = CreateFrame("Frame", nil, strip)
+    local f = CreateFrame("Button", nil, strip)
     f.GSI = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     f.GSI:SetPoint("LEFT", PAD, 0)
     f.GSI:SetWidth(COL_GSI_W)
@@ -808,26 +887,41 @@ local function NewCell(i)
     f.Ratio:SetPoint("LEFT", f.GSI, "RIGHT", PAD, 0)
     f.Ratio:SetWidth(COL_RATIO_W)
     f.Ratio:SetJustifyH("RIGHT")
-    -- marca del mejor de su ranura: fondo dorado y estrella a la izquierda
-    f.Best = f:CreateTexture(nil, "BORDER")
-    f.Best:SetAllPoints()
-    f.Best:SetColorTexture(1, 0.82, 0, 0.14)
+    -- marca del mejor de su ranura: pergamino y estrella a la izquierda
+    f.Best = S.Block(f, "BORDER", C.parchment[1], C.parchment[2], C.parchment[3])
+    f.Best:SetPoint("TOPLEFT", 0, 0)
+    f.Best:SetPoint("BOTTOMRIGHT", 0, 1)
     f.Star = f:CreateTexture(nil, "OVERLAY")
     f.Star:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
     f.Star:SetSize(12, 12)
     f.Star:SetPoint("LEFT", 2, 0)
-    f:EnableMouse(true)
+    -- marco del objeto elegido para comprar
+    f.Chosen = {}
+    for i, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+        local t = S.Block(f, "ARTWORK", 0.90, 0.35, 0.12)
+        if i <= 2 then
+            t:SetPoint(side .. "LEFT") t:SetPoint(side .. "RIGHT") t:SetHeight(2)
+        else
+            t:SetPoint("TOP" .. side) t:SetPoint("BOTTOM" .. side) t:SetWidth(2)
+        end
+        f.Chosen[i] = t
+    end
+    f:SetScript("OnClick", function(self) if self.rowData then ns.SelectRow(self.rowData) end end)
     f:SetScript("OnEnter", function(self)
-        if not self.bestSlot then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Mejor de su tipo")
-        GameTooltip:AddLine(SlotName(self.bestSlot) .. ": el que más mejora GSI de los resultados cargados.", 1, 1, 1, true)
+        if self.bestSlot then
+            GameTooltip:SetText("Mejor de su tipo")
+            GameTooltip:AddLine(SlotName(self.bestSlot) .. ": el que más mejora GSI de los resultados cargados.", 1, 1, 1, true)
+            GameTooltip:AddLine("Clic: ver su precio de ahora y comprarlo", 0.6, 0.6, 0.6)
+        else
+            GameTooltip:SetText("Clic: ver su precio de ahora y comprarlo")
+        end
         GameTooltip:Show()
     end)
     f:SetScript("OnLeave", function() GameTooltip:Hide() end)
     f.Highlight = f:CreateTexture(nil, "BACKGROUND")
     f.Highlight:SetAllPoints()
-    f.Highlight:SetColorTexture(1, 1, 1, 0.08)
+    f.Highlight:SetColorTexture(1, 0.84, 0.42, 0.14)
     cells[i] = f
     return f
 end
@@ -839,22 +933,30 @@ local function SetBest(f, slot)
 end
 
 local function FillCell(f, rowData)
+    f.rowData = rowData
+    local chosen = ns.SelectedKey()
+    chosen = chosen ~= nil and chosen == RowKey(rowData)
+    for _, t in ipairs(f.Chosen) do t:SetShown(chosen) end
     local link = comparing and ItemLinkFor(rowData)
     if not link then f.GSI:SetText(""); f.Ratio:SetText(""); SetBest(f, nil); return end
     if statsDirty then ComputeStats() end
-    SetBest(f, bestRow[RowKey(rowData)])
+    local slot = bestRow[RowKey(rowData)]
+    SetBest(f, slot)
+    f.GSI:SetShadowColor(0, 0, 0, slot and 0 or 1) -- sobre pergamino la sombra emborrona
+    f.Ratio:SetShadowColor(0, 0, 0, slot and 0 or 1)
     local rt = Rate(link)
-    f.GSI:SetText(FormatRating(rt))
+    f.GSI:SetText(FormatRating(rt, slot and ON_PARCHMENT or ON_WOOD))
     if rt == nil then
-        f.Ratio:SetText("…"); f.Ratio:SetTextColor(0.53, 0.53, 0.53)
+        f.Ratio:SetText("…"); f.Ratio:SetTextColor(0.66, 0.60, 0.53)
         return
     end
     local v = RatioOf(rowData, rt)
     if not v then f.Ratio:SetText(""); return end
     if statsDirty then ComputeStats() end
     local r, g, b = GradientRGB(Quality(v))
+    local dim = slot and 0.42 or 1 -- los mismos colores, oscuros, sobre el pergamino
     f.Ratio:SetText(FormatRatioNumber(v))
-    f.Ratio:SetTextColor(r, g, b)
+    f.Ratio:SetTextColor(r * dim, g * dim, b * dim)
 end
 
 -- Datos de la fila (solo lectura de lo que ya ha puesto Blizzard)
@@ -940,28 +1042,27 @@ local function CreateColumns()
     local ok, c = pcall(CreateFrame, "Frame", "KovSuiteAGColumns", browse, "BackdropTemplate")
     if not ok then c = CreateFrame("Frame", "KovSuiteAGColumns", browse) end
     c:SetWidth(STRIP_W + 8)
-    if c.SetBackdrop then
-        c:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8X8", -- color sólido: la textura de tooltip transparenta
-            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-            tile = true, tileSize = 16, edgeSize = 14,
-            insets = { left = 3, right = 3, top = 3, bottom = 3 },
-        })
-        c:SetBackdropColor(0.04, 0.04, 0.05, 0.97)
-    end
+    S.Wood(c)
+    local top = S.Block(c, "BORDER", C.strip[1], C.strip[2], C.strip[3])
+    top:SetPoint("TOPLEFT", 4, -4)
+    top:SetPoint("TOPRIGHT", -4, -4)
+    top:SetHeight(TITLE_H)
+    local name = c:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    name:SetPoint("LEFT", top, 8, 0)
+    name:SetText("Mejora")
 
     -- pegada al borde derecho de la casa de subastas, a la altura de las filas
     local function Place()
         local ar, sr = ahf:GetRight(), sb:GetRight()
         local dx = (ar and sr) and (ar - sr + 2) or 24
         c:ClearAllPoints()
-        c:SetPoint("TOPLEFT", sb, "TOPRIGHT", dx, HEADER_H + 6)
+        c:SetPoint("TOPLEFT", sb, "TOPRIGHT", dx, HEADER_H + TITLE_H + 6)
         c:SetPoint("BOTTOMLEFT", sb, "BOTTOMRIGHT", dx, -4)
     end
     Place()
 
     local s = CreateFrame("Frame", nil, c)
-    s:SetPoint("TOPLEFT", c, "TOPLEFT", 4, -(HEADER_H + 6))
+    s:SetPoint("TOPLEFT", c, "TOPLEFT", 4, -(HEADER_H + TITLE_H + 6))
     s:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", -4, 4)
     s:SetClipsChildren(true)
     strip, cols = s, c
@@ -1011,6 +1112,7 @@ local function Install()
     -- cada vez que llegan resultados, reaplicar el orden (solo tras pulsar Comparar)
     hooksecurefunc(bf, "UpdateBrowseResults", function()
         statsDirty = true
+        ApplyLimit()
         if autoCompare then
             autoCompare = false
             StartCompare()

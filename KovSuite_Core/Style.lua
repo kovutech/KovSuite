@@ -117,10 +117,11 @@ function Style.Bar(parent, width, height)
 end
 
 -- Cabecera ilustrada: la imagen a la derecha, oscurecida hacia el texto de la izquierda.
+-- artWidth: ancho de la imagen, para ventanas más estrechas que ella.
 -- art es el ID de una pantalla de carga de Forever: traen bandas vacías arriba y abajo, que se recortan.
 local ART_W, ART_TOP, ART_BOTTOM = 330, 0.165, 0.835
 
-function Style.Head(frame, top, height, art)
+function Style.Head(frame, top, height, art, artWidth)
     local head = CreateFrame("Frame", nil, frame)
     head:SetPoint("TOPLEFT", 4, -top)
     head:SetPoint("TOPRIGHT", -4, -top)
@@ -129,14 +130,14 @@ function Style.Head(frame, top, height, art)
     Style.Block(head, "BACKGROUND", r, g, b):SetAllPoints()
     local image = head:CreateTexture(nil, "BORDER")
     image:SetPoint("TOPRIGHT")
-    image:SetSize(ART_W, height)
+    image:SetSize(artWidth or ART_W, height)
     image:SetTexture(art)
     image:SetTexCoord(0.02, 0.98, ART_TOP, ART_BOTTOM)
     if image.SetGradient and CreateColor then
         local fade = Style.Block(head, "ARTWORK", 1, 1, 1)
         fade:SetPoint("TOPLEFT", image)
         fade:SetPoint("BOTTOMLEFT", image)
-        fade:SetWidth(150)
+        fade:SetWidth(math.min(150, (artWidth or ART_W) * 0.6))
         fade:SetGradient("HORIZONTAL", CreateColor(r, g, b, 1), CreateColor(r, g, b, 0))
     end
     return head

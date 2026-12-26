@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Sin publicar]
+- KovSuite_AuctionGSI: las columnas GSI y Ratio y el panel de la casa de subastas estrenan el estilo común de la suite, con cabecera ilustrada y el panel a la misma altura que las columnas.
+- KovSuite_AuctionGSI: campo «Oro máximo». Los botones «Arma» y «Armadura» dejan solo los objetos que cuestan eso o menos; vacío o 0, sin límite.
+- KovSuite_AuctionGSI: comprar desde el panel. Al hacer clic en la fila de un objeto, sobre su GSI o su Ratio, se consulta su subasta más barata en ese momento y el botón «Comprar» dice la cantidad exacta que se va a pagar.
 - KovSuite_EquipSets: la ventana del banco estrena el estilo de Mazmorras, con cabecera ilustrada y una tarjeta por conjunto. Una barra enseña con un cuadro por pieza cuántas están en el banco, en las bolsas o puestas, y una etiqueta dice si el conjunto está listo, repartido o si faltan huecos para sacarlo.
 - KovSuite_EquipSets: recuerda entre sesiones, para cada personaje, las piezas de cada conjunto y cuál llevas puesto. La ventana del banco dice cuál es y, si dos comparten las mismas piezas, elige el último que te pusiste.
 - KovSuite_QuestGold: `/kqg` abre ahora una ventana con el dinero total de tu diario, lo que puedes cobrar ya y una tarjeta por misión, con filtros. Al hacer clic en una, se abre en el diario. Tiene botón en el minimapa (`/kqg minimapa` lo oculta). Con QuestChain y QuestieDB dice también dónde se entrega cada una. `/kqg detalle` sigue escribiéndolo en el chat.
