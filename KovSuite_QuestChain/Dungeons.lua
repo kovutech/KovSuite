@@ -1,0 +1,641 @@
+-- KovSuite - Quest Chain: mazmorras y bandas
+-- Separa las misiones de cada mazmorra según la entrada: las que hay que llevar aceptadas, las
+-- cadenas que hay que completar fuera antes, las de dentro y las que no necesitan entrar.
+-- Las mazmorras, sus entradas y sus misiones salen de QuestieDB.
+
+local _, ns = ...
+
+local WORK_MS = 6            -- tiempo máximo por fotograma al buscar las misiones relacionadas
+local MAX_PER_OBJECTIVE = 2  -- si algo se consigue en más mazmorras, no es propio de ninguna
+
+local RAIDS = {
+    [1977] = true, [2159] = true, [2677] = true, [2717] = true, -- Zul'Gurub, Onyxia, Alanegra, Núcleo
+    [3428] = true, [3429] = true, [3456] = true, [16597] = true, -- Ahn'Qiraj (dos), Naxxramas, Hyjal
+}
+-- Tranvía, salas de JcJ y campos de batalla: QuestieDB los guarda junto a las mazmorras
+local EXCLUDED = { [2257] = true, [2597] = true, [2917] = true, [2918] = true, [3277] = true, [3358] = true }
+-- Partes de una misma mazmorra que QuestieDB trata por separado
+local MERGE = {
+    [10001] = 2017,
+    [10022] = 2557, [10023] = 2557, [10024] = 2557, [10025] = 2557, [10026] = 2557, [10027] = 2557,
+    [17803] = 1584, [17804] = 1583,
+}
+
+local ctx                         -- lo que presta Data.lua (tablas de QuestieDB e índice)
+local dungeons, ordered = {}, {}
+local byCategory, inside = {}, {} -- área -> mazmorra: por categoría de la misión y por lugar físico
+local instanceToArea = {}
+
+---------------------------------------------------------------------
+-- Lista de mazmorras
+---------------------------------------------------------------------
+local function AddEntrances(dungeon, locations)
+    for _, point in ipairs(locations or {}) do
+        local area, x, y = point[1], point[2], point[3]
+        local known = false
+        for _, e in ipairs(dungeon.entrances) do known = known or (e.area == area and e.x == x and e.y == y) end
+        if x and y and not known then
+            dungeon.entrances[#dungeon.entrances + 1] =
+                { area = area, map = ctx.MapOfArea(area), zone = ctx.AreaName(area), x = x, y = y }
+        end
+    end
+end
+
+local function MedianLevel(list)
+    local levels = {}
+    for _, entry in ipairs(list) do
+        if entry.level > 0 then levels[#levels + 1] = entry.level end
+    end
+    table.sort(levels)
+    return levels[math.ceil(#levels / 2)] or 0
+end
+
+-- La llama Data.lua al terminar el índice de misiones
+function ns.BuildDungeons(context)
+    ctx = context
+    local zones = ctx.zones
+    local source = zones and zones.private and zones.private.dungeons
+    if type(source) ~= "table" then error("QuestieDB no trae la lista de mazmorras") end
+    instanceToArea = zones.instanceIdToAreaId or {}
+
+    for area, info in pairs(source) do
+        local id = MERGE[area] or area
+        if not EXCLUDED[id] then
+            local dungeon = dungeons[id]
+            if not dungeon then
+                dungeon = { id = id, raid = RAIDS[id] or false, entrances = {}, own = {}, related = {} }
+                dungeons[id] = dungeon
+            end
+            if id == area then dungeon.english = info[1] end
+            byCategory[area], inside[area] = id, id
+            for _, other in ipairs(info[2] or {}) do
+                byCategory[other] = id
+                -- algunas (133, 978, 1517…) son también la zona de fuera: no significan "dentro"
+                if not ctx.parents[other] or ctx.parents[other] == area then inside[other] = id end
+            end
+        end
+    end
+    for area, id in pairs(MERGE) do
+        if dungeons[id] then byCategory[area], inside[area] = id, id end
+    end
+    for area, id in pairs(MERGE) do
+        if dungeons[id] and source[area] then AddEntrances(dungeons[id], source[area][4]) end
+    end
+    for id, dungeon in pairs(dungeons) do
+        AddEntrances(dungeon, source[id] and source[id][4])
+        table.sort(dungeon.entrances, function(p, q)
+            if p.area ~= q.area then return p.area < q.area end
+            return p.x < q.x
+        end)
+    end
+    -- subzonas interiores que solo constan por su zona superior
+    for area, parent in pairs(ctx.parents) do
+        local id = source[parent] and inside[parent]
+        if id and not byCategory[area] then byCategory[area], inside[area] = id, id end
+    end
+
+    for _, entry in ipairs(ctx.index) do
+        local id = byCategory[entry.area]
+        if id then
+            entry.dungeon = id
+            local own = dungeons[id].own
+            own[#own + 1] = entry
+        end
+    end
+    -- las de otras expansiones no tienen misiones en Forever: se quedan fuera
+    for id, dungeon in pairs(dungeons) do
+        if #dungeon.own > 0 then
+            dungeon.name = ctx.AreaName(id) or dungeon.english or ("Mazmorra " .. id)
+            dungeon.norm = ns.Normalize(dungeon.name)
+            dungeon.normEnglish = ns.Normalize(dungeon.english)
+            dungeon.level = MedianLevel(dungeon.own)
+            ordered[#ordered + 1] = dungeon
+        end
+    end
+    table.sort(ordered, function(a, b)
+        if a.level ~= b.level then return a.level < b.level end
+        return a.norm < b.norm
+    end)
+end
+
+function ns.Dungeon(id)
+    local dungeon = id and dungeons[id]
+    return dungeon and dungeon.name and dungeon or nil
+end
+
+function ns.Dungeons(raid)
+    local list = {}
+    for _, dungeon in ipairs(ordered) do
+        if dungeon.raid == raid then list[#list + 1] = dungeon end
+    end
+    return list
+end
+
+-- Por nombre, en el idioma del juego o en inglés. Si hay varias, la de nombre más corto.
+function ns.FindDungeon(text)
+    local words, best = {}, nil
+    for word in ns.Normalize(text):gmatch("%S+") do words[#words + 1] = word end
+    if #words == 0 then return nil end
+    local function Matches(name)
+        for _, word in ipairs(words) do
+            if not name:find(word, 1, true) then return false end
+        end
+        return true
+    end
+    for _, dungeon in ipairs(ordered) do
+        if (Matches(dungeon.norm) or Matches(dungeon.normEnglish)) and (not best or #dungeon.norm < #best.norm) then
+            best = dungeon
+        end
+    end
+    return best and best.id
+end
+
+-- Mazmorra en la que está el personaje, o nil
+function ns.CurrentDungeon()
+    if not GetInstanceInfo then return nil end
+    local name, kind, _, _, _, _, _, instanceID = GetInstanceInfo()
+    if kind ~= "party" and kind ~= "raid" then return nil end
+    local area = instanceToArea[instanceID]
+    local id = area and (inside[area] or byCategory[area])
+    if ns.Dungeon(id) then return id end
+    for _, dungeon in ipairs(ordered) do
+        if dungeon.name == name then return dungeon.id end
+    end
+end
+
+---------------------------------------------------------------------
+-- Misiones de otra categoría que también llevan a la mazmorra
+---------------------------------------------------------------------
+local places = { npc = {}, object = {} }
+
+-- Dónde está un PNJ u objeto: { ids = mazmorras, outside = también fuera }, o false si no consta
+local function Place(kind, id)
+    local hit = places[kind][id]
+    if hit ~= nil then return hit end
+    local db, place = kind == "npc" and ctx.N or ctx.O, nil
+    local function Add(area)
+        if type(area) ~= "number" or area <= 0 then return end
+        place = place or { ids = {}, outside = false }
+        if inside[area] then place.ids[inside[area]] = true else place.outside = true end
+    end
+    for area in pairs(db.Get(id, "spawns") or {}) do Add(area) end
+    if not place then Add(db.Get(id, "zoneID")) end
+    places[kind][id] = place or false
+    return places[kind][id]
+end
+
+-- Mazmorras donde se cumple un objetivo: { ids }, cuántas, si también se cumple fuera, si consta
+local function Locate(npcs, objects)
+    local ids, count, outside, known = {}, 0, false, false
+    for kind, list in pairs({ npc = npcs or {}, object = objects or {} }) do
+        for _, id in pairs(list) do
+            local place = Place(kind, id)
+            if place then
+                known = true
+                outside = outside or place.outside
+                for dungeon in pairs(place.ids) do
+                    if not ids[dungeon] then ids[dungeon], count = true, count + 1 end
+                end
+            end
+        end
+    end
+    return ids, count, outside, known
+end
+
+-- Llama a visit(ids, count, outside, known) por cada objetivo. No incluye la entrega.
+local function EachObjective(questID, visit)
+    local Q, I = ctx.Q, ctx.I
+    local objectives = Q.Get(questID, "objectives") or {}
+    local given = Q.Get(questID, "sourceItemId")
+    for _, o in pairs(objectives[1] or {}) do visit(Locate({ o[1] })) end
+    for _, o in pairs(objectives[2] or {}) do visit(Locate(nil, { o[1] })) end
+    for _, o in pairs(objectives[3] or {}) do
+        -- el objeto que te da la propia misión solo hay que llevarlo
+        if o[1] and o[1] ~= given then
+            visit(Locate(I.Get(o[1], "npcDrops"), I.Get(o[1], "objectDrops")))
+        end
+    end
+    for _, o in pairs(objectives[5] or {}) do
+        if type(o) == "table" and type(o[1]) == "table" then visit(Locate(o[1])) end
+    end
+    local function Areas(spawns)
+        if type(spawns) ~= "table" then return end
+        local ids, count, outside, known = {}, 0, false, false
+        for area in pairs(spawns) do
+            known = true
+            local id = inside[area]
+            if not id then outside = true
+            elseif not ids[id] then ids[id], count = true, count + 1 end
+        end
+        if known then visit(ids, count, outside, true) end
+    end
+    local trigger = Q.Get(questID, "triggerEnd")
+    Areas(trigger and trigger[2])
+    for _, extra in pairs(Q.Get(questID, "extraObjectives") or {}) do Areas(extra[1]) end
+end
+
+local function FindRelated(entry)
+    local found = {}
+    local function Add(ids, count, outside)
+        if outside or count > MAX_PER_OBJECTIVE then return end
+        for dungeon in pairs(ids) do found[dungeon] = true end
+    end
+    EachObjective(entry.id, Add)
+    local finish = ctx.Q.Get(entry.id, "finishedBy") or {}
+    Add(Locate(finish[1], finish[2]))
+    for id in pairs(found) do
+        if id ~= entry.dungeon then
+            local related = dungeons[id].related
+            related[#related + 1] = entry
+        end
+    end
+end
+
+ns.relatedState = nil -- nil = sin empezar, "working", "ready" o "error"
+local worker, job = CreateFrame("Frame"), nil
+worker:Hide()
+worker:SetScript("OnUpdate", function(self)
+    local ok, err = coroutine.resume(job)
+    if ok and coroutine.status(job) ~= "dead" then return end
+    self:Hide()
+    ns.relatedState = ok and "ready" or "error"
+    if not ok then geterrorhandler()(err) end
+    if ns.OnRelatedReady then ns.OnRelatedReady() end
+end)
+
+-- Se busca una sola vez, la primera que se abre la pestaña
+function ns.StartRelated()
+    if ns.relatedState or not ctx then return end
+    ns.relatedState = "working"
+    job = coroutine.create(function()
+        local start = debugprofilestop()
+        for _, entry in ipairs(ctx.index) do
+            FindRelated(entry)
+            if debugprofilestop() - start > WORK_MS then
+                coroutine.yield()
+                start = debugprofilestop()
+            end
+        end
+    end)
+    worker:Show()
+end
+
+---------------------------------------------------------------------
+-- Dentro o fuera
+---------------------------------------------------------------------
+local STATE_ORDER = { ready = 1, active = 2, available = 3, blocked = 4, done = 5, never = 6 }
+
+local function InLog(state) return state == "ready" or state == "active" end
+
+local function AllInside(sources, dungeon)
+    for _, source in ipairs(sources) do
+        if not (source.spot and inside[source.spot.area] == dungeon) then return false end
+    end
+    return #sources > 0
+end
+
+local function StartsInside(id, dungeon) return AllInside(ns.Starters(id), dungeon) end
+local function EndsInside(id, dungeon) return AllInside(ns.Finishers(id), dungeon) end
+
+-- La da y la recoge el mismo: si no constan objetivos, es que faltan en los datos
+local function SameGiver(id)
+    local from, to = ctx.Q.Get(id, "startedBy") or {}, ctx.Q.Get(id, "finishedBy") or {}
+    for kind = 1, 2 do
+        for _, a in pairs(from[kind] or {}) do
+            for _, b in pairs(to[kind] or {}) do
+                if a == b then return true end
+            end
+        end
+    end
+    return false
+end
+
+-- Dónde se hace una misión: "inside", "outside" u "other" (otra mazmorra, con su ID).
+-- El tercer valor avisa: "unknown" si se supone porque no consta el sitio, "both" si también se puede fuera.
+local workCache = {}
+local function Work(id, dungeon)
+    local key = dungeon .. ":" .. id
+    local hit = workCache[key]
+    if hit then return hit[1], hit[2], hit[3] end
+    local here, both, other, unknown, any = false, false, nil, false, false
+    EachObjective(id, function(ids, _, outside, known)
+        any = true
+        if not known then unknown = true
+        elseif outside then
+            both = both or ids[dungeon] == true
+        else
+            if ids[dungeon] then here = true else other = other or next(ids) end
+        end
+    end)
+    local entry, guess = ctx.byID[id], nil
+    local own = entry and entry.dungeon == dungeon
+    if own and not here and not other then
+        -- specialFlags 2: se completa con algo que el juego comprueba aparte (escolta, evento…)
+        local event = math.floor((ctx.Q.Get(id, "specialFlags") or 0) / 2) % 2 == 1
+        unknown = unknown or ((event or not any) and SameGiver(id))
+    end
+    if not here and not other then
+        if EndsInside(id, dungeon) then
+            here = true
+        elseif own and both then
+            here, guess = true, "both"
+        elseif own and unknown then
+            here, guess = true, "unknown" -- es de la mazmorra y no consta dónde: mejor llevarla
+        end
+    end
+    hit = { here and "inside" or other and "other" or "outside", not here and other or nil, guess }
+    workCache[key] = hit
+    return hit[1], hit[2], hit[3]
+end
+
+-- ¿Hay que entrar para dar por hecho este paso? Si también se puede fuera, no.
+local function NeedsEntry(id, state, dungeon)
+    if state == "ready" then return EndsInside(id, dungeon) end
+    local work, _, guess = Work(id, dungeon)
+    return (work == "inside" and guess ~= "both") or (state ~= "active" and StartsInside(id, dungeon))
+end
+
+-- Devuelve la fase, los pasos pendientes de antes y, si depende de otra de dentro, cuál:
+--   "accept"  se coge fuera y se hace dentro: hay que llevarla aceptada
+--   "inside"  se coge dentro, o la abre algo que se hace dentro
+--   "outside" no hace falta entrar
+--   "unsure"  es de la mazmorra, pero no consta quién la da
+local function Phase(id, state, dungeon)
+    if InLog(state) then
+        local inDungeon
+        if state == "ready" then inDungeon = EndsInside(id, dungeon) else inDungeon = Work(id, dungeon) == "inside" end
+        return inDungeon and "accept" or "outside", {}
+    end
+    local before = {}
+    for _, step in ipairs(ns.Path(id)) do
+        local carried = step.carry and InLog(step.state)
+        if step.id ~= id and not step.done and not carried then
+            local needs
+            if step.carry then needs = StartsInside(step.id, dungeon) -- basta con haberla cogido
+            else needs = NeedsEntry(step.id, step.state, dungeon) end
+            if needs then return "inside", {}, step.id end
+            before[#before + 1] = step
+        end
+    end
+    if StartsInside(id, dungeon) then return "inside", {} end
+    local entry = ctx.byID[id]
+    if entry and entry.dungeon == dungeon and #ns.Starters(id) == 0 then return "unsure", before end
+    return Work(id, dungeon) == "inside" and "accept" or "outside", before
+end
+
+-- Reparte las misiones de la mazmorra. Se calcula una vez por refresco de la ventana.
+local sorted = {}
+local clearStates = ns.ClearCache
+function ns.ClearCache()
+    clearStates()
+    sorted = {}
+end
+
+local function SortItems(items)
+    table.sort(items, function(a, b)
+        if a.state ~= b.state then return STATE_ORDER[a.state] < STATE_ORDER[b.state] end
+        if a.entry.level ~= b.entry.level then return a.entry.level < b.entry.level end
+        if a.entry.norm ~= b.entry.norm then return a.entry.norm < b.entry.norm end
+        return a.entry.id < b.entry.id
+    end)
+end
+
+local SECTIONS = { "accept", "before", "inside", "outside", "unsure", "done", "never", "repeatable", "related" }
+
+-- { accept = { { entry, state, before, via, guess } }, before = …, have = en el diario, total = … }
+local function Sort(dungeon)
+    if sorted[dungeon.id] then return sorted[dungeon.id] end
+    local result, used = { have = 0, total = 0, finished = 0 }, {}
+    for _, key in ipairs(SECTIONS) do result[key] = {} end
+    sorted[dungeon.id] = result
+
+    local function Classify(entry, state)
+        local phase, before, via = Phase(entry.id, state, dungeon.id)
+        local _, _, guess = Work(entry.id, dungeon.id)
+        return phase, { entry = entry, state = state, before = before, via = via, guess = guess }
+    end
+    local loose = {}
+    for _, entry in ipairs(dungeon.own) do
+        local state = ns.State(entry.id)
+        local key, item = nil, { entry = entry, state = state }
+        if state == "done" or state == "never" then
+            key = state
+            if state == "done" and entry.mine then result.finished = result.finished + 1 end
+        elseif entry.repeatable and not InLog(state) then
+            key = "repeatable"
+        else
+            key, item = Classify(entry, state)
+        end
+        if key == "outside" then loose[#loose + 1] = item else table.insert(result[key], item) end
+    end
+    for _, entry in ipairs(dungeon.related) do
+        local state = ns.State(entry.id)
+        local key, item = "related", { entry = entry, state = state }
+        if InLog(state) then
+            local phase, classified = Classify(entry, state)
+            if phase == "accept" then key, item = phase, classified end -- ya la llevas y sirve dentro
+        end
+        table.insert(result[key], item)
+    end
+    -- pasos de fuera que abren las que hay que llevar, sean o no de la mazmorra
+    for _, item in ipairs(result.accept) do
+        for _, step in ipairs(item.before) do
+            local entry = ctx.byID[step.id]
+            if entry and not used[step.id] then
+                used[step.id] = true
+                table.insert(result.before, { entry = entry, state = step.state })
+            end
+        end
+    end
+    -- si una de estas abre otra y se puede completar fuera, su sitio es "antes"
+    for i = #result.accept, 1, -1 do
+        if used[result.accept[i].entry.id] then table.remove(result.accept, i) end
+    end
+    for _, item in ipairs(result.accept) do
+        result.total = result.total + 1
+        if InLog(item.state) then result.have = result.have + 1 end
+    end
+    for _, item in ipairs(loose) do
+        if not used[item.entry.id] then table.insert(result.outside, item) end
+    end
+    for _, key in ipairs(SECTIONS) do SortItems(result[key]) end
+    return result
+end
+
+-- Para las tarjetas: cuántas hay que llevar aceptadas y cuántas llevas ya
+function ns.DungeonCounts(id)
+    local dungeon = ns.Dungeon(id)
+    if not dungeon then return 0, 0 end
+    local result = Sort(dungeon)
+    return result.have, result.total
+end
+
+-- Qué hay que hacer: "collect" (con el objeto), "kill", "object", "talk" o "event"
+function ns.QuestKind(id)
+    local objectives = ctx.Q.Get(id, "objectives") or {}
+    local given = ctx.Q.Get(id, "sourceItemId")
+    for _, o in pairs(objectives[3] or {}) do
+        if o[1] and o[1] ~= given then return "collect", o[1] end
+    end
+    if next(objectives[5] or {}) then return "kill" end
+    for _, o in pairs(objectives[1] or {}) do
+        return ctx.N.Get(o[1], "friendlyToFaction") and "talk" or "kill"
+    end
+    if next(objectives[2] or {}) then return "object" end
+    return ctx.Q.Get(id, "triggerEnd") and "event" or "talk"
+end
+
+-- Para la ficha: fase de una misión respecto a la mazmorra, y dónde se hace
+function ns.QuestPlace(id, dungeonID)
+    if not ns.Dungeon(dungeonID) then return nil end
+    local state = ns.State(id)
+    local work, other, guess = Work(id, dungeonID)
+    local place = { work = work, guess = guess, other = other and (dungeons[other].name or dungeons[other].english) }
+    if state ~= "done" and state ~= "never" then
+        local _
+        place.phase, _, place.via = Phase(id, state, dungeonID)
+    end
+    return place
+end
+
+---------------------------------------------------------------------
+-- Lista de una mazmorra
+---------------------------------------------------------------------
+-- Devuelve las secciones { key, items } y el recuento { have, total, finished }
+function ns.DungeonList(id, text)
+    local dungeon, db = ns.Dungeon(id), ns.DB()
+    local list, words = {}, {}
+    if not dungeon then return list, { have = 0, total = 0, finished = 0 } end
+    for word in ns.Normalize(text):gmatch("%S+") do words[#words + 1] = word end
+    local function Visible(item)
+        if (db.onlyMine and not item.entry.mine) or (db.hideDone and item.state == "done") then return false end
+        for _, word in ipairs(words) do
+            if not item.entry.norm:find(word, 1, true) then return false end
+        end
+        return true
+    end
+    local result = Sort(dungeon)
+    for i, key in ipairs(SECTIONS) do
+        list[i] = { key = key, items = {} }
+        for _, item in ipairs(result[key]) do
+            if Visible(item) then table.insert(list[i].items, item) end
+        end
+    end
+    return list, result
+end
+
+---------------------------------------------------------------------
+-- Preparar la visita
+---------------------------------------------------------------------
+-- De todos los que la dan, mejor uno del mapa donde estás; si no, uno que se pueda marcar
+local function BestSource(sources)
+    local here, best, score = ns.PlayerMap(), nil, -1
+    for _, source in ipairs(sources) do
+        local spot, s = source.spot, 0
+        if spot and spot.map and spot.x then s = spot.map == here and 2 or 1 end
+        if s > score then best, score = source, s end
+    end
+    return best
+end
+ns.BestSource = BestSource
+
+local function FirstReason(id)
+    local _, reasons = ns.State(id)
+    for _, reason in ipairs(reasons) do
+        if reason.kind ~= "unknown" then return reason.text end
+    end
+end
+
+local function Unsure(id)
+    local _, reasons = ns.State(id)
+    for _, reason in ipairs(reasons) do
+        if reason.kind == "unknown" then return true end
+    end
+    return false
+end
+
+-- Lo que impide avanzar hoy aunque se siga la cadena (nivel, reputación…), o nil
+local function Obstacle(item)
+    local id = item.entry.id
+    for _, step in ipairs(item.before) do
+        if step.state == "never" then return "«" .. ns.Title(step.id) .. "»: " .. (FirstReason(step.id) or "no disponible.") end
+    end
+    local first = item.before[1]
+    if not first then return item.state == "blocked" and (FirstReason(id) or "No consta qué falta.") or nil end
+    for _, step in ipairs(item.before) do
+        if step.state ~= "blocked" then return nil end
+    end
+    return "«" .. ns.Title(first.id) .. "»: " .. (FirstReason(first.id) or "no consta qué falta.")
+end
+
+-- accept, before, inside, outside, unsure: elementos de cada fase; los de before dicen en leads qué abren; los de accept llevan obstacle si no se puede seguir
+-- groups: por dónde empezar, por zona { name, items = { { id, state, source, unsure, leads } } }
+-- pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
+function ns.Prepare(id)
+    local plan = { accept = {}, before = {}, inside = {}, outside = {}, unsure = {}, groups = {}, pending = 0, steps = 0, have = 0, total = 0 }
+    local dungeon = ns.Dungeon(id)
+    if not dungeon then return plan end
+    local result, groups, tasks, here, steps = Sort(dungeon), {}, {}, ns.PlayerMap(), {}
+
+    local function AddTask(questID, state)
+        local source = BestSource(state == "ready" and ns.Finishers(questID) or ns.Starters(questID))
+        local task = { id = questID, state = state, source = source, unsure = Unsure(questID), leads = {} }
+        tasks[questID] = task
+        local spot = source and source.spot
+        local within = spot and inside[spot.area]
+        local key, name, rank
+        if state == "active" then
+            key, name, rank = "active", "Ya en tu diario: complétalas", 0
+        elseif within then
+            key, name, rank = "in" .. within, "Dentro de " .. (dungeons[within].name or dungeons[within].english), 3
+        elseif spot and (spot.map or spot.zone) then
+            name = ns.MapName(spot.map) or spot.zone or "Zona desconocida"
+            key, rank = spot.map or name, spot.map and spot.map == here and 1 or 2
+        else
+            key, name, rank = "none", "No consta dónde", 4
+        end
+        local group = groups[key]
+        if not group then
+            group = { name = name, rank = rank, items = {} }
+            groups[key] = group
+            plan.groups[#plan.groups + 1] = group
+        end
+        group.items[#group.items + 1] = task
+        return task
+    end
+
+    for _, key in ipairs({ "accept", "before", "inside", "outside", "unsure" }) do
+        for _, item in ipairs(result[key]) do
+            if item.entry.mine then table.insert(plan[key], item) end
+        end
+    end
+    for _, item in ipairs(plan.accept) do
+        plan.total = plan.total + 1
+        if InLog(item.state) then
+            plan.have = plan.have + 1
+        else
+            plan.pending = plan.pending + 1
+            item.obstacle = Obstacle(item)
+            for _, step in ipairs(item.before) do
+                if not steps[step.id] then steps[step.id], plan.steps = {}, plan.steps + 1 end
+                table.insert(steps[step.id], item.entry.id)
+            end
+            if not item.obstacle then
+                -- lo primero que se puede hacer ya para llegar a ella
+                local first = { id = item.entry.id, state = item.state }
+                for _, step in ipairs(item.before) do
+                    if step.state ~= "blocked" then first = step break end
+                end
+                local task = tasks[first.id] or AddTask(first.id, first.state)
+                if first.id ~= item.entry.id then table.insert(task.leads, item.entry.id) end
+            end
+        end
+    end
+    for _, item in ipairs(plan.before) do item.leads = steps[item.entry.id] or {} end
+    table.sort(plan.groups, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        if #a.items ~= #b.items then return #a.items > #b.items end
+        return a.name < b.name
+    end)
+    return plan
+end

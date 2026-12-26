@@ -1,9 +1,13 @@
 -- KovSuite - Quest Chain: ventana
 -- A la izquierda, las misiones del mapa con buscador; a la derecha, la ficha de la misión
 -- elegida: si puedes cogerla, qué te falta, la cadena paso a paso y quién la da.
+-- La pestaña Mazmorras la dibuja DungeonView.lua; aquí están la ficha y las listas que abre.
 --   /kqc            abre o cierra la ventana
 --   /kqc <texto>    busca una misión por nombre, ID o enlace del chat
---   /kqc minimapa   muestra u oculta el botón del minimapa
+--   /kqc mazmorra <nombre>   abre una mazmorra o banda
+--   /kqc escala <60-140>     tamaño de la ventana
+--   /kqc minimapa   muestra u oculta el botón de misiones del minimapa
+--   /kqc minimapa mazmorras   lo mismo con el botón de mazmorras
 
 local _, ns = ...
 local DB, Print = ns.DB, ns.Print
@@ -13,7 +17,10 @@ local ROW_H, MAX_ROWS = 20, 300
 
 local win, rows, lines = nil, {}, {}
 local currentMap, selected, waypointSpot
-local history = {}
+local history = {}               -- lo que se estaba viendo antes: { id, list }
+local mode, currentDungeon = "zone", nil -- "zone" o "dungeon"
+local lastInside, wantedDungeon  -- mazmorra en la que estás y la pedida con /kqc
+local listKey                    -- lista abierta en la pestaña Mazmorras ("plan" o un apartado)
 local Refresh, ShowDetail -- definidas más abajo
 
 local STATES = {
@@ -93,6 +100,31 @@ end
 ---------------------------------------------------------------------
 local lineCount, lineY = 0, 0
 
+local GUESS_TEXT = {
+    both = "También se puede avanzar fuera, pero es una misión de esta mazmorra.",
+    unknown = "No consta dónde se hace: mejor llevarla.",
+}
+
+local function QuestTooltip(owner, id, guess, done)
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetText(ns.Title(id))
+    local state, reasons = ns.State(id)
+    if done then state = "done" end
+    GameTooltip:AddLine(Color(state, STATES[state].text))
+    if state ~= "done" then
+        for _, reason in ipairs(reasons) do GameTooltip:AddLine(reason.text, 1, 1, 1, true) end
+    end
+    for _, source in ipairs(ns.Starters(id)) do
+        GameTooltip:AddLine("La da: " .. SourceText(source), 1, 0.82, 0, true)
+    end
+    if mode == "dungeon" then
+        for _, text in ipairs(ns.Objectives(id)) do GameTooltip:AddLine(text, 0.8, 0.8, 0.8, true) end
+    end
+    if guess then GameTooltip:AddLine(GUESS_TEXT[guess], 0.8, 0.8, 0.8, true) end
+    GameTooltip:AddLine("Clic para ver su ficha", 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+end
+
 local function GetLine(i)
     if lines[i] then return lines[i] end
     local b = CreateFrame("Button", nil, win.Detail)
@@ -102,23 +134,18 @@ local function GetLine(i)
     b.Text:SetWordWrap(true)
     b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
     b:SetScript("OnClick", function(self)
-        if self.questID then ShowDetail(self.questID, true) end
+        if self.questID then ShowDetail(self.questID, true)
+        elseif self.spot then MarkSpot(self.spot, self.spotTitle) end
     end)
     b:SetScript("OnEnter", function(self)
-        if not self.questID then return end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(ns.Title(self.questID))
-        local state, reasons = ns.State(self.questID)
-        if self.done then state = "done" end
-        GameTooltip:AddLine(Color(state, STATES[state].text))
-        if state ~= "done" then
-            for _, reason in ipairs(reasons) do GameTooltip:AddLine(reason.text, 1, 1, 1, true) end
+        if not (self.questID or self.spot) then return end
+        if not self.questID then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText("Clic para marcarlo en el mapa", 1, 1, 1)
+            GameTooltip:Show()
+            return
         end
-        for _, source in ipairs(ns.Starters(self.questID)) do
-            GameTooltip:AddLine("La da: " .. SourceText(source), 1, 0.82, 0, true)
-        end
-        GameTooltip:AddLine("Clic para ver su ficha", 0.6, 0.6, 0.6)
-        GameTooltip:Show()
+        QuestTooltip(self, self.questID, nil, self.done)
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     lines[i] = b
@@ -132,10 +159,11 @@ local function AddLine(text, opts)
     local indent = opts.indent or 0
     local width = win.Detail:GetWidth() - indent - 4
     b.questID, b.done = opts.questID, opts.done
+    b.spot, b.spotTitle = CanMark(opts.spot) and opts.spot or nil, opts.spotTitle
     b.Text:SetFontObject(opts.font or "GameFontHighlight")
     b.Text:SetWidth(width)
     b.Text:SetText(text)
-    b:EnableMouse(opts.questID ~= nil)
+    b:EnableMouse(opts.questID ~= nil or b.spot ~= nil)
     local height = b.Text:GetStringHeight() + 3
     lineY = lineY + (opts.gap or 0)
     b:ClearAllPoints()
@@ -199,10 +227,196 @@ local function StepAction(step)
     return "La da: " .. (from[1] and SourceText(from[1]) or "no consta en los datos"), FirstSpot(from)
 end
 
+---------------------------------------------------------------------
+-- Preparar la mazmorra
+---------------------------------------------------------------------
+local function AddLeads(item)
+    if #item.leads == 0 then return end
+    local names = {}
+    for i, id in ipairs(item.leads) do
+        if i > 3 then
+            names[i] = ("%d más"):format(#item.leads - 3)
+            break
+        end
+        names[i] = "«" .. ns.Title(id) .. "»"
+    end
+    AddLine("|cffaaaaaaPara llegar a: " .. table.concat(names, ", ") .. "|r", { indent = 26 })
+end
+
+local function Muted(text) return "|cffaaaaaa" .. text .. "|r" end
+
+-- Una misión que hay que llevar aceptada al entrar, con lo que falta para cogerla
+local function AddCarryItem(item)
+    local id, state = item.entry.id, item.state
+    AddLine(Icon(state) .. " " .. Color(state, ns.Title(id)), { indent = 8, questID = id })
+    if state ~= "active" and state ~= "ready" and #item.before == 0 and not item.obstacle then
+        AddLine("|cff33ff33Puedes aceptarla ya.|r", { indent = 26 })
+    end
+    if #item.before > 0 then
+        AddLine(Muted("Cadena que debes completar fuera antes:"), { indent = 26 })
+        for i, step in ipairs(item.before) do
+            AddLine(("%s %d. %s%s"):format(Icon(step.state), i, Color(step.state, ns.Title(step.id)),
+                step.carry and Muted(" (basta con llevarla aceptada)") or ""), { indent = 38, questID = step.id })
+        end
+    end
+    if item.obstacle then AddLine("|cffff9933Todavía no puedes:|r " .. item.obstacle, { indent = 26 }) end
+    if item.guess then AddLine(Muted(GUESS_TEXT[item.guess]), { indent = 26 }) end
+end
+
+local function RenderPreparation()
+    local dungeon = ns.Dungeon(currentDungeon)
+    if not dungeon then
+        AddLine(ns.dungeonError or "Elige una mazmorra o una banda arriba a la izquierda.", { font = "GameFontNormal" })
+        return
+    end
+    local plan = ns.Prepare(currentDungeon)
+    AddLine("Prepárate para " .. dungeon.name, { font = "GameFontNormalLarge" })
+    local verdict
+    if plan.total == 0 then
+        verdict = "|cff33ff33No tienes que llevar ninguna misión aceptada para entrar.|r"
+    elseif plan.pending == 0 then
+        verdict = "|cff33ff33Puedes entrar: ya llevas todas las misiones que se hacen dentro.|r"
+    else
+        verdict = ("|cffff9933Antes de entrar te %s %d por aceptar%s.|r"):format(plan.pending == 1 and "falta" or "faltan", plan.pending,
+            plan.steps > 0 and (" y, para eso, %d por completar fuera"):format(plan.steps) or "")
+    end
+    AddLine(verdict, { gap = 6 })
+    if #plan.unsure > 0 then
+        AddLine(Muted(#plan.unsure == 1 and "Hay 1 misión sin datos suficientes: mírala al final."
+            or ("Hay %d misiones sin datos suficientes: míralas al final."):format(#plan.unsure)))
+    end
+    for _, spot in ipairs(dungeon.entrances) do
+        AddLine(Muted("Entrada: ") .. SpotText(spot), { spot = spot, spotTitle = "Entrada de " .. dungeon.name })
+        if not waypointSpot and CanMark(spot) then
+            waypointSpot = { spot = spot, title = "Entrada de " .. dungeon.name }
+        end
+    end
+
+    local missing, carried = {}, {}
+    for _, item in ipairs(plan.accept) do
+        local list = (item.state == "active" or item.state == "ready") and carried or missing
+        list[#list + 1] = item
+    end
+    if #missing > 0 then
+        Header(("Antes de entrar: te falta coger fuera (%d)"):format(#missing))
+        for _, item in ipairs(missing) do AddCarryItem(item) end
+    end
+    if #carried > 0 then
+        Header(("Ya las llevas aceptadas (%d de %d)"):format(plan.have, plan.total))
+        for _, item in ipairs(carried) do AddCarryItem(item) end
+    end
+
+    if #plan.groups > 0 then
+        Header("Por dónde empezar, por zonas")
+        for _, group in ipairs(plan.groups) do
+            AddLine(("|cffffd100%s|r %s"):format(group.name, Muted("(" .. #group.items .. ")")), { indent = 8, gap = 4 })
+            for _, task in ipairs(group.items) do
+                AddLine(Icon(task.state) .. " " .. Color(task.state, ns.Title(task.id))
+                    .. (task.unsure and Muted(" (quizá: mira su ficha)") or ""), { indent = 16, questID = task.id })
+                if task.state ~= "active" then
+                    local verb = task.state == "ready" and "Entrégala a: " or "La da: "
+                    AddLine(task.source and verb .. SourceText(task.source) or Muted("No consta quién la da."),
+                        { indent = 34, spot = task.source and task.source.spot, spotTitle = ns.Title(task.id) })
+                end
+                AddLeads(task)
+            end
+        end
+    end
+
+    if #plan.inside > 0 then
+        Header(("Dentro de la mazmorra (%d)"):format(#plan.inside))
+        AddLine(Muted("No las puedes llevar de antes: se cogen dentro, o las abre algo que haces dentro."), { indent = 8 })
+        for _, item in ipairs(plan.inside) do
+            local id = item.entry.id
+            AddLine(Icon(item.state) .. " " .. Color(item.state, ns.Title(id)), { indent = 8, questID = id })
+            local source = ns.BestSource(ns.Starters(id))
+            AddLine(Muted(item.via and "Después de «" .. ns.Title(item.via) .. "»"
+                or source and "Dentro: " .. SourceText(source) or "Se coge dentro."), { indent = 26 })
+        end
+    end
+    if #plan.outside > 0 then
+        Header(("Fuera: no hace falta entrar (%d)"):format(#plan.outside))
+        for _, item in ipairs(plan.outside) do
+            AddLine(Icon(item.state) .. " " .. Color(item.state, ns.Title(item.entry.id)),
+                { indent = 8, questID = item.entry.id })
+        end
+    end
+    if #plan.unsure > 0 then
+        Header(("No consta si son de dentro o de fuera (%d)"):format(#plan.unsure))
+        AddLine(Muted("Los datos no dicen quién las da. Pueden empezar en algo que se consigue dentro."), { indent = 8 })
+        for _, item in ipairs(plan.unsure) do
+            AddLine(Icon(item.state) .. " " .. Color(item.state, ns.Title(item.entry.id)),
+                { indent = 8, questID = item.entry.id })
+        end
+    end
+    AddLine("|cff808080Clic en una misión para ver su ficha, o en quien la da para marcarlo en el mapa. "
+        .. "No se cuentan las repetibles ni las de «También te sirven aquí» que no lleves. "
+        .. "Datos de QuestieDB, mantenidos por la comunidad: puede faltar alguna misión.|r",
+        { font = "GameFontHighlightSmall", gap = 14 })
+end
+
+-- Apartados de una mazmorra que se abren como lista
+local SECTIONS = {
+    outside = { short = "Fuera", title = "Fuera: no hace falta entrar" },
+    unsure = { short = "Sin datos", title = "No consta si son de dentro o de fuera",
+        text = "Los datos no dicen quién las da. Pueden empezar en algo que se consigue dentro." },
+    done = { short = "Completadas", title = "Completadas" },
+    repeatable = { short = "Repetibles", title = "Repetibles" },
+    related = { short = "También te sirven", title = "También te sirven aquí",
+        text = "Son de otra zona o de tu clase, pero tienen algo que hacer en esta mazmorra." },
+    never = { short = "No para ti", title = "No disponibles para ti" },
+}
+
+local function RenderSection(key)
+    AddLine(SECTIONS[key].title, { font = "GameFontNormalLarge" })
+    AddLine(Muted(ns.Dungeon(currentDungeon).name .. (SECTIONS[key].text and " · " .. SECTIONS[key].text or "")))
+    local found = 0
+    for _, section in ipairs((ns.DungeonList(currentDungeon, ""))) do
+        if section.key == key then
+            for _, item in ipairs(section.items) do
+                local id, level = item.entry.id, item.entry.level
+                found = found + 1
+                AddLine(Icon(item.state) .. " " .. Color(item.state, ns.Title(id))
+                    .. (level > 0 and Muted("  nivel " .. level) or ""), { indent = 8, gap = 4, questID = id })
+            end
+        end
+    end
+    if found == 0 then
+        AddLine(key == "related" and ns.relatedState == "working" and "Buscando…" or "No hay ninguna.", { gap = 8 })
+    end
+end
+
+-- En la pestaña Mazmorras, la ficha dice si la misión es de dentro o de fuera
+local function PlaceText(id)
+    local place = mode == "dungeon" and ns.QuestPlace(id, currentDungeon)
+    if not place then return nil end
+    local name = ns.Dungeon(currentDungeon).name
+    if place.phase == "accept" then
+        return "|cffffd100Se hace dentro de " .. name .. ": llévala aceptada al entrar.|r"
+            .. (place.guess and " " .. Muted(GUESS_TEXT[place.guess]) or "")
+    elseif place.phase == "inside" then
+        return "|cffffd100Misión de dentro de " .. name .. ":|r " .. (place.via
+            and "la abre «" .. ns.Title(place.via) .. "»." or "se coge dentro.")
+    elseif place.phase == "unsure" then
+        return Muted("No consta quién la da: puede empezar dentro de " .. name .. ".")
+    elseif place.work == "inside" then
+        return "Se hace dentro de " .. name .. "."
+    elseif place.work == "other" then
+        return "Se hace en otra mazmorra: " .. (place.other or "no consta") .. "."
+    end
+    return "|cff66ccffSe hace fuera de " .. name .. ": no hace falta entrar.|r"
+end
+
 local function RenderDetail()
     lineCount, lineY, waypointSpot = 0, 0, nil
     local id = selected
-    if not id then
+    win.Mark:SetText(not id and mode == "dungeon" and "Marcar la entrada" or "Marcar siguiente paso")
+    win.Mark:SetShown(id ~= nil or listKey == nil or listKey == "plan")
+    if not id and listKey == "plan" then
+        RenderPreparation()
+    elseif not id and listKey then
+        RenderSection(listKey)
+    elseif not id then
         AddLine("Elige una misión de la lista para ver qué te falta para cogerla.", { font = "GameFontNormal" })
         AddLine("El buscador mira en todo el juego, no solo en este mapa.", { gap = 6 })
     else
@@ -222,6 +436,9 @@ local function RenderDetail()
         facts[#facts + 1] = "ID " .. id
         AddLine("|cffaaaaaa" .. table.concat(facts, " · ") .. "|r", { font = "GameFontHighlightSmall" })
         AddLine(Icon(state) .. " " .. Color(state, Verdict(state, reasons, info, pending)), { gap = 8 })
+
+        local where = PlaceText(id)
+        if where then AddLine(where, { gap = 4 }) end
 
         if state ~= "done" and #reasons > 0 then
             for _, reason in ipairs(reasons) do
@@ -252,6 +469,11 @@ local function RenderDetail()
                 local text = ("%s %d. %s"):format(Icon(step.state), i, Color(step.state, ns.Title(step.id)))
                 if step.id == id then text = text .. "  |cffffd100← esta|r" end
                 if step.carry then text = text .. " |cffaaaaaa(hay que haberla cogido)|r" end
+                local place = mode == "dungeon" and ns.QuestPlace(step.id, currentDungeon)
+                if place then
+                    text = text .. Muted(place.work == "inside" and " · dentro"
+                        or place.work == "other" and " · en otra mazmorra" or " · fuera")
+                end
                 AddLine(text, { indent = 8, questID = step.id ~= id and step.id or nil, done = step.done })
                 if step.alternatives and not step.done then
                     for _, other in ipairs(step.alternatives) do
@@ -280,15 +502,17 @@ local function RenderDetail()
         AddLine("|cff808080Datos de QuestieDB, mantenidos por la comunidad: puede faltar algún requisito.|r",
             { font = "GameFontHighlightSmall", gap = 14 })
     end
-    for i = lineCount + 1, #lines do lines[i]:Hide(); lines[i].questID = nil end
+    for i = lineCount + 1, #lines do lines[i]:Hide(); lines[i].questID, lines[i].spot = nil, nil end
     win.Detail:SetHeight(math.max(lineY + 10, 1))
     win.Mark:SetEnabled(waypointSpot ~= nil)
-    win.Back:SetEnabled(#history > 0)
+    win.Back:SetEnabled(mode == "dungeon" or #history > 0)
 end
 
-ShowDetail = function(id, remember)
-    if remember and selected and selected ~= id then history[#history + 1] = selected end
-    selected = id
+ShowDetail = function(id, remember, list)
+    if remember and (selected or listKey) and selected ~= id then
+        history[#history + 1] = { id = selected, list = listKey }
+    end
+    selected, listKey = id, list
     GameTooltip:Hide()
     win.DetailScroll:SetVerticalScroll(0)
     Refresh()
@@ -324,18 +548,21 @@ local function GetRow(i)
     return r
 end
 
+local function FillQuestRow(r, item)
+    r.questID = item.entry.id
+    r.Icon:SetTexture(STATES[item.state].icon)
+    r.Name:SetText(Color(item.state, ns.Title(item.entry.id)))
+    r.Level:SetText(item.entry.level > 0 and tostring(item.entry.level) or "")
+    r.Selected:SetShown(item.entry.id == selected)
+    r:Show()
+end
+
 local function RenderList()
     local text = strtrim(win.Search:GetText() or "")
     local list, hidden = ns.List(currentMap, text)
     local shown = math.min(#list, MAX_ROWS)
     for i = 1, shown do
-        local item, r = list[i], GetRow(i)
-        r.questID = item.entry.id
-        r.Icon:SetTexture(STATES[item.state].icon)
-        r.Name:SetText(Color(item.state, ns.Title(item.entry.id)))
-        r.Level:SetText(item.entry.level > 0 and tostring(item.entry.level) or "")
-        r.Selected:SetShown(item.entry.id == selected)
-        r:Show()
+        FillQuestRow(GetRow(i), list[i])
     end
     for i = shown + 1, #rows do rows[i]:Hide() end
     win.List:SetHeight(math.max(shown * ROW_H, 1))
@@ -397,6 +624,105 @@ local function FollowMap()
 end
 
 ---------------------------------------------------------------------
+-- Pestañas y elección de mazmorra
+---------------------------------------------------------------------
+-- Sin ID vuelve a las tarjetas
+local function SelectDungeon(id)
+    currentDungeon = id
+    DB().dungeon = id or DB().dungeon
+    selected, listKey = nil, nil
+    wipe(history)
+    GameTooltip:Hide()
+    Refresh()
+end
+
+-- Al entrar en una mazmorra se elige sola; después puedes mirar otra sin que te la cambie
+local function FollowDungeon()
+    local id = ns.CurrentDungeon()
+    if id == lastInside then return end
+    lastInside = id
+    if id and id ~= currentDungeon then SelectDungeon(id) end
+end
+
+local function SetMode(new)
+    if new == mode then return end
+    mode, selected, listKey = new, nil, nil
+    wipe(history)
+    win.Search:SetText("")
+    win.ListScroll:SetVerticalScroll(0)
+    win.DetailScroll:SetVerticalScroll(0)
+    Refresh()
+end
+
+-- La posición se guarda en unidades de la pantalla, para que no dependa de la escala
+local function PlaceWindow()
+    local pos, scale = DB().pos, win:GetScale()
+    win:ClearAllPoints()
+    if type(pos) == "table" and pos[1] then
+        win:SetPoint(pos[1], UIParent, pos[2], (pos[3] or 0) / scale, (pos[4] or 0) / scale)
+    else
+        win:SetPoint("CENTER")
+    end
+end
+
+-- Cada pestaña tiene su tamaño. Si no cabe en la pantalla, se reduce.
+local shownWidth, shownScale
+local function ApplySize()
+    local width, height = WIDTH, HEIGHT
+    if mode == "dungeon" then width, height = ns.View.WIDTH, ns.View.HEIGHT end
+    local scale = math.min(DB().scale or 1, (UIParent:GetWidth() - 20) / width, (UIParent:GetHeight() - 20) / height)
+    if width == shownWidth and scale == shownScale then return end
+    shownWidth, shownScale = width, scale
+    win:SetSize(width, height)
+    win:SetScale(scale)
+    PlaceWindow()
+
+    local dungeon = mode == "dungeon"
+    win.Detail:SetWidth(dungeon and width - 76 or width - LIST_W - 64)
+    win.DetailScroll:ClearAllPoints()
+    win.DetailScroll:SetPoint("TOPLEFT", dungeon and 24 or LIST_W + 22, dungeon and -46 or -36)
+    win.DetailScroll:SetPoint("BOTTOMRIGHT", -36, 40)
+    win.Back:ClearAllPoints()
+    win.Back:SetPoint("BOTTOMLEFT", dungeon and 20 or LIST_W + 20, 10)
+    win.Back:SetText(dungeon and "Volver" or "Atrás")
+end
+
+local function SetScale(value)
+    DB().scale = math.max(0.6, math.min(1.4, math.floor(value * 20 + 0.5) / 20))
+    ApplySize()
+end
+
+local function UpdateMode()
+    local dungeon = mode == "dungeon"
+    ApplySize()
+    win.TabZone:SetEnabled(dungeon)
+    win.TabDungeon:SetEnabled(not dungeon)
+    win.ZoneBody:SetShown(not dungeon)
+    if dungeon then
+        ns.StartRelated()
+        if wantedDungeon then
+            local id = ns.FindDungeon(wantedDungeon)
+            if id then
+                currentDungeon, DB().dungeon = id, id
+                lastInside = ns.CurrentDungeon()
+            else
+                Print("no encuentro ninguna mazmorra o banda con «" .. wantedDungeon .. "».")
+            end
+            wantedDungeon = nil
+        end
+        if not ns.Dungeon(currentDungeon) then
+            local here = ns.CurrentDungeon()
+            -- dentro de una se abre esa, salvo que hayas pedido ver las demás
+            currentDungeon = here ~= lastInside and here or nil
+            lastInside = here
+        end
+    end
+    local sheet = not dungeon or selected ~= nil or listKey ~= nil
+    win.Sheet:SetShown(sheet)
+    win.DungeonBody:SetShown(not sheet)
+end
+
+---------------------------------------------------------------------
 -- Ventana
 ---------------------------------------------------------------------
 Refresh = function()
@@ -410,6 +736,11 @@ Refresh = function()
     win.Loading:Hide()
     win.Body:Show()
     ns.ClearCache()
+    UpdateMode()
+    if mode == "dungeon" then
+        if selected or listKey then RenderDetail() else ns.View.Render(currentDungeon) end
+        return
+    end
     if not currentMap then currentMap = UsefulMap(ns.PlayerMap()) end
     local list = RenderList()
     if win.pickFirst then
@@ -433,9 +764,10 @@ local function ScheduleRefresh()
 end
 
 ns.OnIndexProgress = function() Refresh() end
+ns.OnRelatedReady = ScheduleRefresh
 
 local function MakeCheck(label, key, tooltip)
-    local c = CreateFrame("CheckButton", nil, win.Body, "UICheckButtonTemplate")
+    local c = CreateFrame("CheckButton", nil, win.ZoneBody, "UICheckButtonTemplate")
     c:SetSize(22, 22)
     c:SetChecked(DB()[key])
     local text = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -454,16 +786,16 @@ local function MakeCheck(label, key, tooltip)
     return c
 end
 
-local function MakeButton(label, width, onClick)
-    local b = CreateFrame("Button", nil, win.Body, "UIPanelButtonTemplate")
+local function MakeButton(parent, label, width, onClick)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     b:SetSize(width, 22)
     b:SetText(label)
     b:SetScript("OnClick", onClick)
     return b
 end
 
-local function MakeScroll(width)
-    local scroll = CreateFrame("ScrollFrame", nil, win.Body, "UIPanelScrollFrameTemplate")
+local function MakeScroll(parent, width)
+    local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
     local child = CreateFrame("Frame", nil, scroll)
     child:SetSize(width, 1)
     scroll:SetScrollChild(child)
@@ -486,14 +818,10 @@ local function CreateWindow()
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
         local point, _, relPoint, x, y = self:GetPoint(1)
-        DB().pos = { point, relPoint, x, y }
+        local scale = self:GetScale()
+        DB().pos = { point, relPoint, x * scale, y * scale }
     end)
-    local pos = DB().pos
-    if type(pos) == "table" and pos[1] then
-        f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
-    else
-        f:SetPoint("CENTER")
-    end
+    f:SetPoint("CENTER")
     if f.SetBackdrop then
         f:SetBackdrop({
             bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -519,20 +847,42 @@ local function CreateWindow()
 
     f.Body = CreateFrame("Frame", nil, f)
     f.Body:SetAllPoints()
+    for _, key in ipairs({ "ZoneBody", "Sheet", "DungeonBody" }) do
+        f[key] = CreateFrame("Frame", nil, f.Body)
+        f[key]:SetAllPoints()
+    end
 
     -- izquierda
-    f.Zone = f.Body:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    f.Zone = f.ZoneBody:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     f.Zone:SetPoint("TOPLEFT", 14, -36)
     f.Zone:SetWidth(LIST_W - 90)
     f.Zone:SetJustifyH("LEFT")
     f.Zone:SetWordWrap(false)
-    local mine = MakeButton("Mi zona", 72, function()
+    local mine = MakeButton(f.ZoneBody, "Mi zona", 72, function()
         win.Search:SetText("")
         SetMap(ns.PlayerMap())
     end)
     mine:SetPoint("TOPLEFT", LIST_W - 66, -33)
+    f.Mine = mine
 
-    f.Search = CreateFrame("EditBox", nil, f.Body, "SearchBoxTemplate")
+    f.TabDungeon = MakeButton(f.Body, "Mazmorras", 96, function() SetMode("dungeon") end)
+    f.TabDungeon:SetPoint("TOPRIGHT", -38, -7)
+    f.TabZone = MakeButton(f.Body, "Zona", 70, function() SetMode("zone") end)
+    f.TabZone:SetPoint("RIGHT", f.TabDungeon, "LEFT", -4, 0)
+    local bigger = MakeButton(f.Body, "+", 24, function() SetScale((DB().scale or 1) + 0.1) end)
+    bigger:SetPoint("RIGHT", f.TabZone, "LEFT", -12, 0)
+    local smaller = MakeButton(f.Body, "-", 24, function() SetScale((DB().scale or 1) - 0.1) end)
+    smaller:SetPoint("RIGHT", bigger, "LEFT", -2, 0)
+    for _, b in ipairs({ bigger, smaller }) do
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(self == bigger and "Ventana más grande" or "Ventana más pequeña", 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    f.Search = CreateFrame("EditBox", nil, f.ZoneBody, "SearchBoxTemplate")
     f.Search:SetSize(LIST_W - 14, 20)
     f.Search:SetPoint("TOPLEFT", 20, -60)
     f.Search:SetAutoFocus(false)
@@ -545,33 +895,38 @@ local function CreateWindow()
     local only = MakeCheck("Solo las mías", "onlyMine", "Quita de la lista las misiones de otras razas, clases o de la otra facción.")
     only:SetPoint("TOPLEFT", 150, -83)
 
-    f.ListScroll, f.List = MakeScroll(LIST_W - 34)
+    f.ListScroll, f.List = MakeScroll(f.ZoneBody, LIST_W - 34)
     f.ListScroll:SetPoint("TOPLEFT", 14, -110)
-    f.ListScroll:SetPoint("BOTTOMRIGHT", f.Body, "BOTTOMLEFT", LIST_W - 18, 32)
-    f.Count = f.Body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.ListScroll:SetPoint("BOTTOMRIGHT", f.ZoneBody, "BOTTOMLEFT", LIST_W - 18, 32)
+    f.Count = f.ZoneBody:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     f.Count:SetPoint("BOTTOMLEFT", 14, 13)
 
     -- derecha
-    local detailWidth = WIDTH - LIST_W - 64
-    f.DetailScroll, f.Detail = MakeScroll(detailWidth)
-    f.DetailScroll:SetPoint("TOPLEFT", LIST_W + 22, -36)
-    f.DetailScroll:SetPoint("BOTTOMRIGHT", -36, 40)
-    f.Back = MakeButton("Atrás", 80, function()
-        local id = table.remove(history)
-        if id then ShowDetail(id) end
+    f.DetailScroll, f.Detail = MakeScroll(f.Sheet, WIDTH - LIST_W - 64)
+    f.Back = MakeButton(f.Sheet, "Atrás", 80, function()
+        local last = table.remove(history) or {}
+        ShowDetail(last.id, false, last.list)
     end)
-    f.Back:SetPoint("BOTTOMLEFT", LIST_W + 20, 10)
-    f.Mark = MakeButton("Marcar siguiente paso", 170, function()
+    f.Mark = MakeButton(f.Sheet, "Marcar siguiente paso", 170, function()
         if waypointSpot then MarkSpot(waypointSpot.spot, waypointSpot.title) end
     end)
     f.Mark:SetPoint("BOTTOMRIGHT", -14, 10)
+
+    ns.ui = {
+        CanMark = CanMark, MarkSpot = MarkSpot, QuestTooltip = QuestTooltip, SECTIONS = SECTIONS,
+        SelectDungeon = SelectDungeon,
+        ShowQuest = function(id) ShowDetail(id, true) end,
+        ShowList = function(key) ShowDetail(nil, true, key) end,
+    }
+    ns.View.Create(f.DungeonBody)
 
     local elapsed = 0
     f:SetScript("OnUpdate", function(_, dt)
         elapsed = elapsed + dt
         if elapsed < 0.5 then return end
         elapsed = 0
-        if ns.ready then FollowMap() end
+        if not ns.ready then return end
+        if mode == "dungeon" then FollowDungeon() else FollowMap() end
     end)
 end
 
@@ -582,9 +937,16 @@ local function Open()
     Refresh()
 end
 
--- Usado por /kqc y por el botón del minimapa
-function ns.Toggle()
-    if win and win:IsShown() then win:Hide() else Open() end
+-- Usado por /kqc y por los botones del minimapa, que piden su pestaña ("zone" o "dungeon").
+-- Si la ventana está abierta en la otra pestaña, cambia a la pedida en vez de cerrarse.
+function ns.Toggle(wanted)
+    if win and win:IsShown() and (not wanted or wanted == mode) then
+        win:Hide()
+        return
+    end
+    CreateWindow()
+    if wanted then SetMode(wanted) end
+    if not win:IsShown() then Open() end
 end
 
 ---------------------------------------------------------------------
@@ -616,18 +978,43 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         Print("comandos:")
         print("  /kqc - abre o cierra la ventana de misiones")
         print("  /kqc <texto> - busca una misión por nombre, ID o enlace del chat")
-        print("  /kqc minimapa - muestra u oculta el botón del minimapa")
+        print("  /kqc mazmorra <nombre> - prepara una mazmorra o banda y enseña sus misiones")
+        print("  /kqc minimapa - muestra u oculta el botón de misiones del minimapa")
+        print("  /kqc minimapa mazmorras - muestra u oculta el botón de mazmorras")
+        print("  /kqc escala <60-140> - cambia el tamaño de la ventana")
         print("  /kqc recolocar - devuelve la ventana al centro")
     elseif msg:lower() == "minimapa" then
         DB().minimap = not DB().minimap
         ns.UpdateMinimapButton()
         Print(DB().minimap and "botón del minimapa visible." or "botón del minimapa oculto. /kqc minimapa lo recupera.")
+    elseif msg:lower() == "minimapa mazmorras" then
+        DB().dungeonMinimap = not DB().dungeonMinimap
+        ns.UpdateMinimapButton()
+        Print(DB().dungeonMinimap and "botón de mazmorras visible."
+            or "botón de mazmorras oculto. /kqc minimapa mazmorras lo recupera.")
     elseif msg:lower() == "recolocar" then
         DB().pos = nil
-        if win then win:ClearAllPoints(); win:SetPoint("CENTER") end
+        if win then PlaceWindow() end
+    elseif msg:lower():match("^escala") then
+        local value = tonumber(msg:match("%d+"))
+        if not value then Print("escribe un tamaño entre 60 y 140, por ejemplo: /kqc escala 90") return end
+        CreateWindow()
+        SetScale(value / 100)
+        Print(("tamaño de la ventana: %d %%."):format(DB().scale * 100 + 0.5))
     else
+        local command, name = msg:match("^(%S+)%s*(.*)$")
+        command = command:lower()
+        if command == "mazmorra" or command == "banda" then
+            CreateWindow()
+            SetMode("dungeon")
+            selected, listKey, wantedDungeon = nil, nil, name ~= "" and name or nil
+            wipe(history)
+            Open()
+            return
+        end
         local text = msg:match("quest:(%d+)") or msg
         CreateWindow()
+        SetMode("zone")
         win.Search:SetText(text)
         win.pickFirst = true
         wipe(history)

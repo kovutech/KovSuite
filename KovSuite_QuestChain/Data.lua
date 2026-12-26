@@ -4,7 +4,10 @@
 
 local ADDON_NAME, ns = ...
 
-local DEFAULTS = { hideDone = false, onlyMine = true, minimap = true, minimapAngle = 200 }
+local DEFAULTS = {
+    hideDone = false, onlyMine = true,
+    minimap = true, minimapAngle = 200, dungeonMinimap = true, dungeonMinimapAngle = 225, scale = 1,
+}
 local Module = KovSuite:RegisterModule("QuestChain", DEFAULTS)
 ns.Module = Module
 function ns.DB() return Module.db or DEFAULTS end
@@ -126,7 +129,8 @@ local function AddToIndex(id)
     local entry = {
         id = id, name = name, norm = ns.Normalize(name),
         level = Q.Get(id, "questLevel") or 0, req = Q.Get(id, "requiredLevel") or 0,
-        mine = IsMine(id), maps = {},
+        mine = IsMine(id), maps = {}, area = Q.Get(id, "zoneOrSort"),
+        repeatable = (Q.Get(id, "specialFlags") or 0) % 2 == 1,
     }
     local function AddMap(area)
         local map = MapOfArea(area)
@@ -135,7 +139,7 @@ local function AddToIndex(id)
             mapCount[map] = (mapCount[map] or 0) + 1
         end
     end
-    AddMap(Q.Get(id, "zoneOrSort"))
+    AddMap(entry.area)
     -- también cuenta la zona de quien la da (misiones de clase, de profesión, de otra zona…)
     local from = Q.Get(id, "startedBy") or {}
     for _, npc in pairs(from[1] or {}) do AddMap(N.Get(npc, "zoneID")) end
@@ -158,6 +162,13 @@ local function BuildIndex()
             start = debugprofilestop()
         end
     end
+    -- si fallan las mazmorras, la lista por zonas sigue funcionando
+    local support = lib.Support and Safe(lib.Support.Get, "ZoneDB")
+    local ok, err = pcall(ns.BuildDungeons, {
+        Q = Q, N = N, O = O, I = I, index = index, byID = byID, zones = support, parents = areaToParent,
+        MapOfArea = MapOfArea, AreaName = AreaName,
+    })
+    if not ok then ns.dungeonError = "No se pueden leer las mazmorras de QuestieDB: " .. tostring(err) end
     ns.ready, ns.progress = true, 1
 end
 
@@ -589,7 +600,7 @@ local function PickSpawn(spawns)
     for area, points in pairs(spawns) do
         local map, point = MapOfArea(area), points[1]
         if point then
-            local spot = { map = map, zone = AreaName(area) }
+            local spot = { map = map, zone = AreaName(area), area = area }
             -- (-1, -1) significa "dentro de una mazmorra", sin coordenadas
             if point[1] and point[1] >= 0 then spot.x, spot.y = point[1], point[2] end
             if not best or (map and map == here) then best = spot end

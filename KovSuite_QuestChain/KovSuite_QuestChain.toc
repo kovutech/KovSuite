@@ -1,11 +1,13 @@
 ## Interface: 16001
 ## Title: KovSuite |cff33ff99Quest Chain|r
-## Notes: Lista las misiones de cada mapa y explica qué te falta para poder coger cada una: misiones previas paso a paso, nivel, reputación, y quién o qué la da. Requiere QuestieDB. /kqc
+## Notes: Lista las misiones de cada mapa y explica qué te falta para poder coger cada una: misiones previas paso a paso, nivel, reputación, y quién o qué la da. También prepara mazmorras y bandas. Requiere QuestieDB. /kqc
 ## Author: Kovutech
 ## Version: @project-version@
 ## Dependencies: KovSuite_Core, QuestieDB
 ## Category: KovSuite
 
 Data.lua
+Dungeons.lua
 Window.lua
+DungeonView.lua
 Minimap.lua
