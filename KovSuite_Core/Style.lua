@@ -116,6 +116,32 @@ function Style.Bar(parent, width, height)
     return bar
 end
 
+-- Cabecera ilustrada: la imagen a la derecha, oscurecida hacia el texto de la izquierda.
+-- art es el ID de una pantalla de carga de Forever: traen bandas vacías arriba y abajo, que se recortan.
+local ART_W, ART_TOP, ART_BOTTOM = 330, 0.165, 0.835
+
+function Style.Head(frame, top, height, art)
+    local head = CreateFrame("Frame", nil, frame)
+    head:SetPoint("TOPLEFT", 4, -top)
+    head:SetPoint("TOPRIGHT", -4, -top)
+    head:SetHeight(height)
+    local r, g, b = unpack(Style.COLORS.shade)
+    Style.Block(head, "BACKGROUND", r, g, b):SetAllPoints()
+    local image = head:CreateTexture(nil, "BORDER")
+    image:SetPoint("TOPRIGHT")
+    image:SetSize(ART_W, height)
+    image:SetTexture(art)
+    image:SetTexCoord(0.02, 0.98, ART_TOP, ART_BOTTOM)
+    if image.SetGradient and CreateColor then
+        local fade = Style.Block(head, "ARTWORK", 1, 1, 1)
+        fade:SetPoint("TOPLEFT", image)
+        fade:SetPoint("BOTTOMLEFT", image)
+        fade:SetWidth(150)
+        fade:SetGradient("HORIZONTAL", CreateColor(r, g, b, 1), CreateColor(r, g, b, 0))
+    end
+    return head
+end
+
 -- Fondo de madera con borde dorado, para las ventanas
 function Style.Wood(frame)
     local wood, gold = Style.COLORS.wood, Style.COLORS.gold

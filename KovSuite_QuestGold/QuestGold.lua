@@ -1,28 +1,37 @@
 -- KovSuite - Quest Gold
 -- Suma el dinero que darían como recompensa todas las misiones del diario
--- y lo muestra en el chat con /kqg.
---   /kqg          total, lo que dan las completadas y lo que dan las pendientes
---   /kqg detalle  además, la recompensa de cada misión
+-- y lo muestra en una ventana (Window.lua).
+--   /kqg          abre o cierra la ventana
+--   /kqg detalle  lo escribe en el chat, con la recompensa de cada misión
 
-local DEFAULTS = {}
+local _, ns = ...
+
+local DEFAULTS = {
+    minimap      = true, -- botón del minimapa
+    minimapAngle = 250,
+    -- pos = { punto, puntoRelativo, x, y } si se ha movido la ventana a mano
+}
 local Module = KovSuite:RegisterModule("QuestGold", DEFAULTS)
+function ns.DB() return Module.db or DEFAULTS end
 
 local function Print(...)
     print("|cff33ff99KovSuite QuestGold|r:", ...)
 end
+ns.Print = Print
 
--- Dinero en formato oro/plata/cobre con iconos
-local function FormatMoney(copper)
+-- Dinero en formato oro/plata/cobre con iconos (iconSize es opcional)
+local function FormatMoney(copper, iconSize)
     copper = math.floor(tonumber(copper) or 0)
     if C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString then
-        return C_CurrencyInfo.GetCoinTextureString(copper)
+        return C_CurrencyInfo.GetCoinTextureString(copper, iconSize)
     elseif GetCoinTextureString then
-        return GetCoinTextureString(copper)
+        return GetCoinTextureString(copper, iconSize)
     end
     local gold = math.floor(copper / 10000)
     local silver = math.floor((copper % 10000) / 100)
     return string.format("|cffffd700%do|r |cffc7c7cf%dp|r |cffeda55f%dc|r", gold, silver, copper % 100)
 end
+ns.FormatMoney = FormatMoney
 
 -- En los clientes de estilo clásico las funciones GetQuestLog* leen la misión
 -- seleccionada en el diario; en los modernos aceptan el questID. Se hacen las
@@ -102,36 +111,65 @@ local function ReadMoney(quest)
     return tonumber(reward) or 0, tonumber(required) or 0
 end
 
-local function Report(detail)
+-- Leer una recompensa obliga a cambiar un instante la misión seleccionada, y eso puede avisar a la
+-- ventana de que el diario ha cambiado. Por eso cada una se lee una vez y se recuerda.
+local MAX_TRIES = 3
+local known = {} -- [questID] = { reward, required, tries }
+function ns.ForgetRewards() wipe(known) end
+
+-- { quests, collapsed, total, ready, required, withMoney, readyCount }, o nil y el error
+function ns.Read()
     local quests, collapsed = CollectQuests()
+    local saved
+    local ok, err = pcall(function()
+        for _, quest in ipairs(quests) do
+            local key = quest.questID or quest.title
+            local k = known[key]
+            -- si el juego aún no tenía los datos de la recompensa, se vuelve a intentar
+            local loaded = not HaveQuestRewardData or not quest.questID or HaveQuestRewardData(quest.questID)
+            if not k or (not k.loaded and k.tries < MAX_TRIES) then
+                saved = saved or SaveSelection()
+                local reward, required = ReadMoney(quest)
+                k = { reward = reward, required = required, loaded = loaded, tries = (k and k.tries or 0) + 1 }
+                known[key] = k
+            end
+            quest.reward, quest.required = k.reward, k.required
+        end
+    end)
+    if saved then RestoreSelection(saved) end
+    if not ok then return nil, err end
+
+    local data = { quests = quests, collapsed = collapsed, total = 0, ready = 0, required = 0,
+                   withMoney = 0, readyCount = 0 }
+    for _, quest in ipairs(quests) do
+        data.total = data.total + quest.reward
+        data.required = data.required + quest.required
+        if quest.reward > 0 then
+            data.withMoney = data.withMoney + 1
+            if quest.complete then
+                data.ready = data.ready + quest.reward
+                data.readyCount = data.readyCount + 1
+            end
+        end
+    end
+    return data
+end
+
+-- Resumen y desglose en el chat
+local function Report()
+    ns.ForgetRewards()
+    local data, err = ns.Read()
+    if not data then
+        Print("|cffff3333error al leer las recompensas:|r " .. tostring(err))
+        return
+    end
+    local quests, collapsed = data.quests, data.collapsed
     if #quests == 0 then
         Print("no tienes misiones en el diario.")
         return
     end
-
-    local saved = SaveSelection()
-    local ok, err = pcall(function()
-        for _, quest in ipairs(quests) do
-            quest.reward, quest.required = ReadMoney(quest)
-        end
-    end)
-    RestoreSelection(saved)
-    if not ok then
-        Print("|cffff3333error al leer las recompensas:|r " .. tostring(err))
-        return
-    end
-
-    local total, ready, required = 0, 0, 0
-    local withMoney, readyCount = 0, 0
-    for _, quest in ipairs(quests) do
-        total = total + quest.reward
-        required = required + quest.required
-        if quest.reward > 0 then withMoney = withMoney + 1 end
-        if quest.complete and quest.reward > 0 then
-            ready = ready + quest.reward
-            readyCount = readyCount + 1
-        end
-    end
+    local total, ready, required = data.total, data.ready, data.required
+    local withMoney, readyCount = data.withMoney, data.readyCount
 
     Print(string.format("%d misiones en el diario, %d dan dinero.", #quests, withMoney))
     print("  Total si las completas todas: " .. FormatMoney(total))
@@ -141,18 +179,16 @@ local function Report(detail)
         print("  |cffff9933Hay que pagar para completar algunas:|r " .. FormatMoney(required))
     end
 
-    if detail then
-        table.sort(quests, function(a, b)
-            if a.reward ~= b.reward then return a.reward > b.reward end
-            return (a.title or "") < (b.title or "")
-        end)
-        for _, quest in ipairs(quests) do
-            if quest.reward > 0 or quest.required > 0 then
-                local line = "    " .. FormatMoney(quest.reward) .. "  " .. tostring(quest.title)
-                if quest.complete then line = line .. " |cff33ff33(completa)|r" end
-                if quest.required > 0 then line = line .. " |cffff9933(pide " .. FormatMoney(quest.required) .. ")|r" end
-                print(line)
-            end
+    table.sort(quests, function(a, b)
+        if a.reward ~= b.reward then return a.reward > b.reward end
+        return (a.title or "") < (b.title or "")
+    end)
+    for _, quest in ipairs(quests) do
+        if quest.reward > 0 or quest.required > 0 then
+            local line = "    " .. FormatMoney(quest.reward) .. "  " .. tostring(quest.title)
+            if quest.complete then line = line .. " |cff33ff33(completa)|r" end
+            if quest.required > 0 then line = line .. " |cffff9933(pide " .. FormatMoney(quest.required) .. ")|r" end
+            print(line)
         end
     end
 
@@ -165,12 +201,20 @@ SLASH_KOVSUITEQUESTGOLD1 = "/kqg"
 SlashCmdList.KOVSUITEQUESTGOLD = function(msg)
     msg = strtrim((msg or ""):lower())
     if msg == "" then
-        Report(false)
+        ns.Toggle()
     elseif msg == "detalle" or msg == "d" then
-        Report(true)
+        Report()
+    elseif msg == "minimapa" then
+        ns.DB().minimap = not ns.DB().minimap
+        ns.UpdateMinimapButton()
+        Print(ns.DB().minimap and "botón del minimapa visible." or "botón del minimapa oculto. /kqg minimapa lo recupera.")
+    elseif msg == "recolocar" then
+        ns.ResetPosition()
     else
         Print("comandos:")
-        print("  /kqg - dinero total de las misiones del diario")
-        print("  /kqg detalle - lo mismo, con la recompensa de cada misión")
+        print("  /kqg - abre o cierra la ventana con el dinero de tus misiones")
+        print("  /kqg detalle - lo escribe en el chat, con la recompensa de cada misión")
+        print("  /kqg minimapa - muestra u oculta el botón del minimapa")
+        print("  /kqg recolocar - devuelve la ventana al centro")
     end
 end

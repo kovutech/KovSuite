@@ -289,9 +289,7 @@ local WIDTH, PAD, HEAD_TOP, HEAD_H, FOOT_H = 556, 10, 32, 126, 50
 local CARD_H, CARD_GAP, MAX_CARDS = 64, 7, 6 -- con más conjuntos, la lista se desplaza
 local LIST_TOP = HEAD_TOP + HEAD_H + 10
 local SCROLLBAR_W, BUTTONS_W = 24, 186
--- Sala enana de piedra: pantalla de carga de The Hall of Thanes, por ID de archivo del juego.
--- La imagen trae bandas vacías arriba y abajo, que se recortan.
-local HEAD_ART, ART_W, ART_TOP, ART_BOTTOM = 7963781, 330, 0.165, 0.835
+local HEAD_ART = 7963781 -- sala enana de piedra: pantalla de carga de The Hall of Thanes
 -- Color de cada pieza según dónde esté
 local PLACE = {
     { key = "bank",    color = { 0.12, 0.36, 0.53 }, one = "en el banco", many = "en el banco" },
@@ -488,26 +486,7 @@ local function FillRow(r, set, width, freeBags, freeBank, busy, current)
 end
 
 local function CreateHead(f)
-    local head = CreateFrame("Frame", nil, f)
-    head:SetPoint("TOPLEFT", 4, -HEAD_TOP)
-    head:SetPoint("TOPRIGHT", -4, -HEAD_TOP)
-    head:SetHeight(HEAD_H)
-    local sr, sg, sb = C.shade[1], C.shade[2], C.shade[3]
-    S.Block(head, "BACKGROUND", sr, sg, sb):SetAllPoints()
-    local art = head:CreateTexture(nil, "BORDER")
-    art:SetPoint("TOPRIGHT")
-    art:SetSize(ART_W, HEAD_H)
-    art:SetTexture(HEAD_ART)
-    art:SetTexCoord(0.02, 0.98, ART_TOP, ART_BOTTOM)
-    -- oscurece hacia el texto
-    if art.SetGradient and CreateColor then
-        local fade = S.Block(head, "ARTWORK", 1, 1, 1)
-        fade:SetPoint("TOPLEFT", art)
-        fade:SetPoint("BOTTOMLEFT", art)
-        fade:SetWidth(150)
-        fade:SetGradient("HORIZONTAL", CreateColor(sr, sg, sb, 1), CreateColor(sr, sg, sb, 0))
-    end
-
+    local head = S.Head(f, HEAD_TOP, HEAD_H, HEAD_ART)
     local title = S.Text(head, "GameFontNormalHuge")
     title:SetPoint("TOPLEFT", 14, -14)
     title:SetText("Banco y bolsas")

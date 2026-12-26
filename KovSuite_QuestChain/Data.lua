@@ -184,20 +184,27 @@ builder:SetScript("OnUpdate", function(self)
     if ns.OnIndexProgress then ns.OnIndexProgress() end
 end)
 
--- Conecta con QuestieDB y empieza a preparar la lista. Solo la primera vez que se abre.
-function ns.Start()
-    if job or ns.error then return end
+-- Conecta con QuestieDB, una sola vez
+local function Connect()
+    if Q then return true end
+    if ns.error then return false end
     local reason
     if type(GetLibQuestieDB) == "function" then
         lib, reason = GetLibQuestieDB(CONTRACT, ADDON_NAME)
     end
     if not lib then
         ns.error = "No se puede usar QuestieDB. " .. (reason or "Comprueba que está instalado, activado y actualizado.")
-        return
+        return false
     end
     Q, N, O, I = lib.Quest, lib.Npc, lib.Object, lib.Item
     LoadZones()
     ReadPlayer()
+    return true
+end
+
+-- Empieza a preparar la lista. Solo la primera vez que se abre.
+function ns.Start()
+    if job or not Connect() then return end
     job = coroutine.create(BuildIndex)
     builder:Show()
 end
@@ -645,6 +652,15 @@ end
 
 function ns.Starters(id) return Sources(Q.Get(id, "startedBy")) end
 function ns.Finishers(id) return Sources(Q.Get(id, "finishedBy")) end
+
+-- Para otros módulos (QuestGold): "Entrégala a Fulano, Zona", o nil si no hay datos
+function Module.TurnIn(id)
+    if not Connect() or not ns.Exists(id) then return nil end
+    local source = ns.Finishers(id)[1]
+    if not source then return nil end
+    local zone = source.spot and (source.spot.zone or ns.MapName(source.spot.map))
+    return (source.kind == "npc" and "Entrégala a " or "Entrégala en ") .. source.name .. (zone and ", " .. zone or "")
+end
 
 function ns.Objectives(id) return Q.Get(id, "objectivesText") or {} end
 function ns.Info(id)
