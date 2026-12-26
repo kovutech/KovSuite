@@ -13,6 +13,7 @@ local DEFAULTS = {
     character = true,  -- ventana de personaje
     tooltip   = true,  -- iconos/línea en el tooltip
     mover     = true,  -- ventana de traslado junto al banco (BankMover.lua)
+    -- characters[GUID] = { worn = nombre del conjunto puesto, sets = { [id] = { name, items } } }
     -- moverPos = { punto, puntoRelativo, x, y } si se ha movido la ventana a mano
 }
 local Module = KovSuite:RegisterModule("EquipSets", DEFAULTS)
@@ -28,6 +29,68 @@ local CS = C_EquipmentSet
 local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
 local getSetInfoInBag = C_Container and C_Container.GetContainerItemEquipmentSetInfo
 local getItemIDInBag = C_Container and C_Container.GetContainerItemID
+
+---------------------------------------------------------------------
+-- Memoria entre sesiones, por personaje: piezas de cada conjunto y cuál llevo puesto
+---------------------------------------------------------------------
+local function Memory()
+    local guid = UnitGUID("player")
+    if not (Module.db and guid) then return { sets = {} } end
+    local all = Module.db.characters or {}
+    Module.db.characters = all
+    all[guid] = all[guid] or { sets = {} }
+    return all[guid]
+end
+
+-- Piezas de un conjunto: { [ranura] = itemID }. Si el juego aún no las da todas
+-- (al empezar la sesión), se usan las de la última vez que las dio.
+local function SetItems(setID)
+    local ids = CS.GetItemIDs and CS.GetItemIDs(setID)
+    local items, count = {}, 0
+    for invSlot, itemID in pairs(type(ids) == "table" and ids or {}) do
+        if type(itemID) == "number" and itemID > 1 then
+            items[invSlot], count = itemID, count + 1
+        end
+    end
+    local name, _, _, _, numItems = CS.GetEquipmentSetInfo(setID)
+    local saved = Memory().sets
+    if name and count > 0 and count >= (numItems or 0) then
+        saved[setID] = { name = name, items = items }
+    elseif saved[setID] and saved[setID].name == name then
+        return saved[setID].items, true
+    end
+    return items, false
+end
+ns.SetItems = SetItems
+
+-- Conjuntos cuyas piezas llevo todas puestas: { [id] = true }, y cuál de ellos es el actual.
+-- Si varios comparten piezas, el actual es el último que se puso.
+local function WornSets()
+    local complete, first, current, total = {}, nil, nil, 0
+    local memory = Memory()
+    for _, id in ipairs(CS.GetEquipmentSetIDs and CS.GetEquipmentSetIDs() or {}) do
+        local equipped, wanted, all = {}, 0, true
+        for invSlot = 1, 19 do
+            local itemID = GetInventoryItemID("player", invSlot)
+            if itemID then equipped[itemID] = (equipped[itemID] or 0) + 1 end
+        end
+        for _, itemID in pairs((SetItems(id))) do
+            wanted = wanted + 1
+            if (equipped[itemID] or 0) > 0 then equipped[itemID] = equipped[itemID] - 1
+            else all = false end
+        end
+        if all and wanted > 0 then
+            complete[id], total = true, total + 1
+            first = first or id
+            if CS.GetEquipmentSetInfo(id) == memory.worn then current = id end
+        end
+    end
+    current = current or first
+    -- con varios posibles y ninguno recordado no se guarda: sería adivinar
+    if total == 1 then memory.worn = CS.GetEquipmentSetInfo(current) end
+    return complete, current
+end
+ns.WornSets = WornSets
 
 ---------------------------------------------------------------------
 -- Datos de los conjuntos
@@ -84,8 +147,7 @@ end
 
 -- ¿La pieza del conjunto para esa ranura es la que llevo puesta? (por ID de objeto)
 local function SetItemEquipped(setID, invSlot)
-    local ids = CS.GetItemIDs and CS.GetItemIDs(setID)
-    local itemID = ids and ids[invSlot]
+    local itemID = SetItems(setID)[invSlot]
     return type(itemID) == "number" and itemID > 1 and GetInventoryItemID("player", invSlot) == itemID
 end
 
@@ -103,7 +165,7 @@ local function Rebuild()
         if name then
             sets[id] = { name = name, icon = icon or ICON_UNKNOWN }
             nameToID[name] = id
-            local ids = CS.GetItemIDs and CS.GetItemIDs(id)
+            local ids = SetItems(id)
             local function AddBankItem(invSlot)
                 local itemID = ids and ids[invSlot]
                 if type(itemID) == "number" and itemID > 1 then
@@ -441,8 +503,12 @@ end
 ---------------------------------------------------------------------
 local f = CreateFrame("Frame")
 f:RegisterEvent("PLAYER_LOGIN")
-f:SetScript("OnEvent", function(self, event)
+f:SetScript("OnEvent", function(self, event, success, setID)
     if event ~= "PLAYER_LOGIN" then
+        if event == "EQUIPMENT_SWAP_FINISHED" and success and setID then
+            local name = CS and CS.GetEquipmentSetInfo and CS.GetEquipmentSetInfo(setID)
+            if name then Memory().worn = name end
+        end
         Refresh()
         return
     end
@@ -577,6 +643,18 @@ SlashCmdList.KOVSUITEES = function(msg)
             PREFIX, n, dbg.located, dbg.decoder, dbg.bagMarked, dbg.bankMarked, nBank))
         print(("%s C_Container.GetContainerItemEquipmentSetInfo: %s · Baganator: %s"):format(
             PREFIX, OnOff(getSetInfoInBag), OnOff(Baganator and Baganator.API)))
+        if CS and CS.GetEquipmentSetIDs then
+            local complete, current = WornSets()
+            for _, id in ipairs(CS.GetEquipmentSetIDs() or {}) do
+                local name, _, _, equipped, numItems, numEquipped = CS.GetEquipmentSetInfo(id)
+                local items, fromMemory = SetItems(id)
+                local count = 0
+                for _ in pairs(items) do count = count + 1 end
+                print(("%s %s: juego=%s/%s puestas (%s) · piezas leídas=%d%s · completo=%s · actual=%s"):format(
+                    PREFIX, tostring(name), tostring(numEquipped), tostring(numItems), tostring(equipped), count,
+                    fromMemory and " (de memoria)" or "", OnOff(complete[id]), OnOff(id == current)))
+            end
+        end
         if dbg.err then print("|cffff4040KES|r error: " .. dbg.err) end
         return
     else

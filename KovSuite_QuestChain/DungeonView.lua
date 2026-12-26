@@ -15,10 +15,12 @@ local counts, queue = {}, {}    -- recuento por mazmorra y las que faltan por ca
 local COUNT_MS = 6              -- tiempo máximo por fotograma al calcularlo
 local LEVEL_RANGE = 6
 
-local WHITE = "Interface\\Buttons\\WHITE8X8"
-local ICONS = "Interface\\Icons\\"
-local INK, INK_SOFT = { 0.18, 0.11, 0.07 }, { 0.36, 0.25, 0.16 }
-local PARCHMENT, PARCHMENT_HOVER = { 0.95, 0.88, 0.72 }, { 1, 0.96, 0.84 }
+-- piezas y colores comunes de la suite (KovSuite_Core/Style.lua)
+local Style = KovSuite.Style
+local Block, Text, Button, Scroll, MakeBar = Style.Block, Style.Text, Style.Button, Style.Scroll, Style.Bar
+local ICONS = Style.ICONS
+local INK, INK_SOFT = Style.COLORS.ink, Style.COLORS.inkSoft
+local PARCHMENT, PARCHMENT_HOVER = Style.COLORS.parchment, Style.COLORS.parchmentHover
 
 ---------------------------------------------------------------------
 -- Ilustraciones
@@ -67,75 +69,6 @@ local function SetArt(holder, id, width, height)
     else
         holder.ArtIcon:SetTexture(ICONS .. FALLBACK_ICON)
     end
-end
-
----------------------------------------------------------------------
--- Piezas
----------------------------------------------------------------------
-local function Block(parent, layer, r, g, b, a)
-    local t = parent:CreateTexture(nil, layer or "BACKGROUND")
-    t:SetTexture(WHITE)
-    t:SetVertexColor(r, g, b, a or 1)
-    return t
-end
-
-local function Text(parent, font, width, color, lines)
-    local t = parent:CreateFontString(nil, "OVERLAY", font)
-    t:SetJustifyH("LEFT")
-    if width then t:SetWidth(width) end
-    t:SetWordWrap(true)
-    if lines and t.SetMaxLines then t:SetMaxLines(lines) end
-    if color then
-        t:SetTextColor(color[1], color[2], color[3])
-        t:SetShadowColor(0, 0, 0, 0) -- sobre pergamino la sombra emborrona
-    end
-    return t
-end
-
-local function Button(parent, label, width, onClick)
-    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    b:SetSize(width, 24)
-    b:SetText(label)
-    b:SetScript("OnClick", onClick)
-    return b
-end
-
-local function Scroll(parent, width)
-    local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
-    scroll.scrollBarHideable = true -- sin barra cuando cabe todo
-    if scroll.ScrollBar then scroll.ScrollBar:Hide() end -- el juego la muestra al hacer falta
-    local child = CreateFrame("Frame", nil, scroll)
-    child:SetSize(width, 1)
-    scroll:SetScrollChild(child)
-    return scroll, child
-end
-
--- Barra con un cuadro por misión que hay que llevar
-local function MakeBar(parent, width, height)
-    local bar = CreateFrame("Frame", nil, parent)
-    bar:SetSize(width, height)
-    bar.cells = {}
-    function bar:Set(have, total)
-        for i = 1, math.max(total, #self.cells) do
-            local cell = self.cells[i]
-            if i <= total then
-                if not cell then
-                    cell = Block(self, "ARTWORK", 1, 1, 1)
-                    self.cells[i] = cell
-                end
-                local step = width / total
-                cell:ClearAllPoints()
-                cell:SetPoint("LEFT", (i - 1) * step, 0)
-                cell:SetSize(math.max(step - 3, 2), height)
-                if i <= have then cell:SetVertexColor(0.50, 0.86, 0.35, 1)
-                else cell:SetVertexColor(0.05, 0.03, 0.02, 0.85) end
-                cell:Show()
-            elseif cell then
-                cell:Hide()
-            end
-        end
-    end
-    return bar
 end
 
 ---------------------------------------------------------------------
