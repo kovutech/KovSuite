@@ -6,6 +6,8 @@
 --   /kqc <texto>    busca una misión por nombre, ID o enlace del chat
 --   /kqc mazmorra <nombre>   abre una mazmorra o banda
 --   /kqc limpiar    abandona las misiones que no son de mazmorra ni llevan a una
+--   /kqc flotante   abre o cierra la lista flotante con lo que puedes hacer ya fuera
+--   /kqc sonido     activa o quita el sonido al coger una misión de la lista flotante
 --   /kqc escala <60-140>     tamaño de la ventana
 --   /kqc minimapa   muestra u oculta el botón de misiones del minimapa
 --   /kqc minimapa mazmorras   lo mismo con el botón de mazmorras
@@ -71,23 +73,38 @@ end
 local function CanMark(spot) return spot and spot.map and spot.x and true or false end
 
 -- Zygor no mira la marca del juego: detecta el Shift+clic en el mapa y crea un punto propio.
--- Se le pide ese mismo punto, con ruta. Devuelve true si lo ha puesto.
+-- Se le pide ese mismo punto, con ruta. Devuelve el punto si lo ha puesto.
 local function MarkInZygor(map, x, y, title)
     local pointer = ZGV and ZGV.Pointer
-    if not (pointer and pointer.SetWaypoint) then return false end
+    if not (pointer and pointer.SetWaypoint) then return nil end
     local ok, way = pcall(pointer.SetWaypoint, pointer, map, x, y, {
         title = title, type = "manual", cleartype = true, findpath = true,
         onminimap = "always", overworld = true, showonedge = true,
     })
-    return ok and way ~= nil
+    return ok and way or nil
 end
 
-local function MarkSpot(spot, title)
+-- ¿Ha perdido Zygor el punto que se le puso? Borra los manuales al cambiar de paso su guía y al hacer clic
+-- en uno de sus objetivos, y recicla la tabla del punto para otros. Si ahora va a otro punto manual, lo ha
+-- elegido el usuario: no cuenta como perdido.
+local function MarkLost(way, spot)
+    local pointer = ZGV and ZGV.Pointer
+    if not (pointer and pointer.SetWaypoint and pointer.ArrowFrame) then return false end
+    local going = pointer.DestinationWaypoint
+    local intact = way and way.type == "manual" and way.x == spot.x / 100 and way.y == spot.y / 100
+    if going and going.type == "manual" and not (intact and going == way) then return false end
+    return not intact or going == nil or going.type == "way"
+end
+
+-- quiet: sin avisar en el chat, para las marcas que se ponen solas. Devuelve el punto de Zygor, si lo hay.
+local function MarkSpot(spot, title, quiet)
     if not CanMark(spot) then return end
+    local Print = quiet and function() end or Print
     local x, y = spot.x / 100, spot.y / 100
-    if MarkInZygor(spot.map, x, y, title) then
+    local way = MarkInZygor(spot.map, x, y, title)
+    if way then
         Print("marcado en Zygor: " .. title .. ", " .. SpotText(spot))
-        return
+        return way
     end
     if TomTom and TomTom.AddWaypoint then
         if pcall(TomTom.AddWaypoint, TomTom, spot.map, x, y, { title = title }) then
@@ -112,7 +129,7 @@ local function MarkSpot(spot, title)
     Print("no se puede poner la marca en ese mapa. Está en " .. SpotText(spot) .. ".")
 end
 
-ns.CanMark, ns.MarkSpot, ns.SourceText = CanMark, MarkSpot, SourceText
+ns.CanMark, ns.MarkSpot, ns.MarkLost, ns.SourceText = CanMark, MarkSpot, MarkLost, SourceText
 
 ---------------------------------------------------------------------
 -- Ficha
@@ -1012,10 +1029,12 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         print("  /kqc <texto> - busca una misión por nombre, ID o enlace del chat")
         print("  /kqc mazmorra <nombre> - prepara una mazmorra o banda y enseña sus misiones")
         print("  /kqc limpiar - revisa el diario y abandona las misiones que no son de mazmorra ni llevan a una")
+        print("  /kqc flotante - abre o cierra la lista flotante con lo que puedes hacer ya fuera de la mazmorra")
+        print("  /kqc sonido - activa o quita el sonido al coger una misión de la lista flotante")
         print("  /kqc minimapa - muestra u oculta el botón de misiones del minimapa")
         print("  /kqc minimapa mazmorras - muestra u oculta el botón de mazmorras")
         print("  /kqc escala <60-140> - cambia el tamaño de la ventana")
-        print("  /kqc recolocar - devuelve la ventana al centro")
+        print("  /kqc recolocar - devuelve las ventanas a su sitio")
     elseif msg:lower() == "minimapa" then
         DB().minimap = not DB().minimap
         ns.UpdateMinimapButton()
@@ -1027,8 +1046,13 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
             or "botón de mazmorras oculto. /kqc minimapa mazmorras lo recupera.")
     elseif msg:lower() == "limpiar" then
         ns.Clean.Toggle()
+    elseif msg:lower() == "flotante" then
+        ns.Float.Command()
+    elseif msg:lower() == "sonido" then
+        ns.Float.ToggleSound()
     elseif msg:lower() == "recolocar" then
         DB().pos = nil
+        ns.Float.ResetPosition()
         if win then PlaceWindow() end
     elseif msg:lower():match("^escala") then
         local value = tonumber(msg:match("%d+"))

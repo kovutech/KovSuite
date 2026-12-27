@@ -12,4 +12,5 @@ Clean.lua
 Window.lua
 DungeonView.lua
 CleanView.lua
+Float.lua
 Minimap.lua

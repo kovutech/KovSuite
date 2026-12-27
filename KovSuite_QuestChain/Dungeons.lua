@@ -496,6 +496,18 @@ local function Sort(dungeon)
         result.total = result.total + 1
         if InLog(item.state) then result.have = result.have + 1 end
     end
+    -- también los pasos que abren las que se hacen enteras fuera
+    local accepted = {}
+    for _, item in ipairs(result.accept) do accepted[item.entry.id] = true end
+    for _, item in ipairs(loose) do
+        for _, step in ipairs(item.before) do
+            local entry = ctx.byID[step.id]
+            if entry and not used[step.id] and not accepted[step.id] then
+                used[step.id] = true
+                table.insert(result.before, { entry = entry, state = step.state })
+            end
+        end
+    end
     for _, item in ipairs(loose) do
         if not used[item.entry.id] then table.insert(InLog(item.state) and result.carried or result.outside, item) end
     end
@@ -689,6 +701,7 @@ end
 
 -- carried: otras de la mazmorra que ya están en el diario; no cuentan para poder entrar
 -- accept, before, inside, outside, unsure: elementos de cada fase; los de before dicen en leads qué abren; los de accept llevan obstacle si no se puede seguir
+-- outside: misiones de la mazmorra que se hacen enteras fuera; llevan outside y, si no se puede seguir, obstacle
 -- groups: por dónde empezar, por zona { name, items = { { id, state, source, unsure, leads } } }
 -- pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
 function ns.Prepare(id)
@@ -696,6 +709,7 @@ function ns.Prepare(id)
     local dungeon = ns.Dungeon(id)
     if not dungeon then return plan end
     local result, groups, tasks, here, steps = Sort(dungeon), {}, {}, ns.PlayerMap(), {}
+    local counted = {} -- pasos que hacen falta para poder entrar
 
     local function AddTask(questID, state)
         local source = BestSource(state == "ready" and ns.Finishers(questID) or ns.Starters(questID))
@@ -738,7 +752,8 @@ function ns.Prepare(id)
             plan.pending = plan.pending + 1
             item.obstacle = Obstacle(item)
             for _, step in ipairs(item.before) do
-                if not steps[step.id] then steps[step.id], plan.steps = {}, plan.steps + 1 end
+                if not counted[step.id] then counted[step.id], plan.steps = true, plan.steps + 1 end
+                steps[step.id] = steps[step.id] or {}
                 table.insert(steps[step.id], item.entry.id)
             end
             if not item.obstacle then
@@ -750,6 +765,14 @@ function ns.Prepare(id)
                 local task = tasks[first.id] or AddTask(first.id, first.state)
                 if first.id ~= item.entry.id then table.insert(task.leads, item.entry.id) end
             end
+        end
+    end
+    -- las de fuera también se enseñan con lo pendiente, pero no cuentan para poder entrar
+    for _, item in ipairs(plan.outside) do
+        item.outside, item.obstacle = true, Obstacle(item)
+        for _, step in ipairs(item.before) do
+            steps[step.id] = steps[step.id] or {}
+            table.insert(steps[step.id], item.entry.id)
         end
     end
     for _, item in ipairs(plan.before) do item.leads = steps[item.entry.id] or {} end

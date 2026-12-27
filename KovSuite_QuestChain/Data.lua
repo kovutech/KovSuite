@@ -7,6 +7,9 @@ local ADDON_NAME, ns = ...
 local DEFAULTS = {
     hideDone = false, onlyMine = true, hideComplete = false,
     minimap = true, minimapAngle = 200, dungeonMinimap = true, dungeonMinimapAngle = 225, scale = 1,
+    floatSound = true, -- sonido al coger una misión de la lista flotante
+    floatFollow = false, -- si la lista flotante estaba marcando sola la más cercana
+    float = false, -- lista flotante; su mazmorra y su sitio van en floatDungeon y floatPos
 }
 local Module = KovSuite:RegisterModule("QuestChain", DEFAULTS)
 ns.Module = Module
@@ -101,6 +104,12 @@ local function IsJunk(name)
     return false
 end
 
+-- Están en los datos, pero sin nadie que las dé ni las recoja, y Questie también las descarta.
+-- Si alguna llega a estar en el diario, sale igualmente, como las que no constan en los datos.
+local UNUSED = {
+    [94969] = true, [95056] = true, -- Krol'dok No More! (Alianza y Horda)
+}
+
 local playerRace, playerClass, playerSide
 
 local function HasMask(mask, flag)
@@ -124,6 +133,7 @@ local function IsMine(id)
 end
 
 local function AddToIndex(id)
+    if UNUSED[id] then return end
     local name = Q.Get(id, "name")
     if not name or name == "" or IsJunk(name) then return end
     local entry = {
@@ -658,6 +668,152 @@ end
 
 function ns.Starters(id) return Sources(Q.Get(id, "startedBy")) end
 function ns.Finishers(id) return Sources(Q.Get(id, "finishedBy")) end
+
+-- Dónde se hace una misión: una entrada por objetivo
+-- { name, item, index, extra, spots = { { map, zone, area, x, y, name, place } } }; place es su número en la lista.
+-- Solo puntos con coordenadas. Los datos no cambian, así que se calcula una vez por misión.
+local MAX_DROPS, MAX_SPOTS = 60, 1500 -- hay objetos que suelta medio mundo
+local workPlaces = {}
+
+function ns.WorkPlaces(id)
+    if workPlaces[id] then return workPlaces[id] end
+    local list = {}
+    workPlaces[id] = list
+    local function AddSpawns(spots, spawns, name)
+        if type(spawns) ~= "table" then return end
+        for area, points in pairs(spawns) do
+            local map = MapOfArea(area)
+            if map and type(points) == "table" then
+                local zone = AreaName(area)
+                for _, point in pairs(points) do
+                    if #spots >= MAX_SPOTS then return end
+                    if type(point) == "table" and point[1] and point[1] >= 0 then
+                        spots[#spots + 1] = { map = map, zone = zone, area = area, x = point[1], y = point[2], name = name, place = #list }
+                    end
+                end
+            end
+        end
+    end
+    local function AddFrom(spots, db, ids)
+        local n = 0
+        for _, source in pairs(ids or {}) do
+            n = n + 1
+            if n > MAX_DROPS then return end
+            AddSpawns(spots, db.Get(source, "spawns"), db.Get(source, "name"))
+        end
+    end
+    local function Objective(name, info)
+        local entry = info or {}
+        entry.name, entry.spots = name, {}
+        list[#list + 1] = entry
+        return entry.spots
+    end
+    local objectives, given = Q.Get(id, "objectives") or {}, Q.Get(id, "sourceItemId")
+    for _, o in pairs(objectives[1] or {}) do AddFrom(Objective(N.Get(o[1], "name")), N, { o[1] }) end
+    for _, o in pairs(objectives[2] or {}) do AddFrom(Objective(O.Get(o[1], "name")), O, { o[1] }) end
+    for _, o in pairs(objectives[3] or {}) do
+        if o[1] and o[1] ~= given then -- el que te da la propia misión solo hay que llevarlo
+            local spots = Objective(I.Get(o[1], "name"), { item = o[1] })
+            AddFrom(spots, N, I.Get(o[1], "npcDrops"))
+            AddFrom(spots, O, I.Get(o[1], "objectDrops"))
+        end
+    end
+    for _, o in pairs(objectives[5] or {}) do
+        if type(o) == "table" and type(o[1]) == "table" then
+            AddFrom(Objective(type(o[3]) == "string" and o[3] or N.Get(o[1][1], "name")), N, o[1])
+        end
+    end
+    local trigger = Q.Get(id, "triggerEnd")
+    if trigger then AddSpawns(Objective(trigger[1]), trigger[2], trigger[1]) end
+    for _, extra in pairs(Q.Get(id, "extraObjectives") or {}) do
+        local text = type(extra[3]) == "string" and extra[3] or nil
+        if type(extra[1]) == "table" then AddSpawns(Objective(text, { extra = true, index = extra[4] }), extra[1], text) end
+    end
+    return list
+end
+
+-- Todos los objetivos, en el orden del diario: { text, part }, con part de 0 (sin empezar) a 1 (hecho)
+function ns.ObjectiveList(id)
+    local list = {}
+    for _, o in ipairs(Safe(C_QuestLog.GetQuestObjectives, id) or {}) do
+        if o.text and o.text ~= "" then
+            local need = o.numRequired or 0
+            local part = o.finished and 1 or need > 0 and math.min((o.numFulfilled or 0) / need, 1) or 0
+            list[#list + 1] = { text = o.text, part = part }
+        end
+    end
+    return list
+end
+
+-- Los sitios de los objetivos que faltan. Cada uno se busca en el diario por su nombre (el de los datos
+-- o el del juego, que a veces no coinciden) y, si no aparece, por su orden.
+function ns.PlacesLeft(id)
+    local places, objectives, left, base = ns.WorkPlaces(id), ns.ObjectiveList(id), {}, 0
+    for _, place in ipairs(places) do
+        if not place.extra then base = base + 1 end
+    end
+    local function Find(name)
+        if not name or name == "" then return nil end
+        name = ns.Normalize(name)
+        local hit
+        for _, objective in ipairs(objectives) do
+            if ns.Normalize(objective.text):find(name, 1, true) and (not hit or objective.part < 1) then hit = objective end
+        end
+        return hit
+    end
+    for i, place in ipairs(places) do
+        local objective = Find(place.name) or Find(place.item and C_Item and Safe(C_Item.GetItemNameByID, place.item))
+            or objectives[place.index or 0] or (not place.extra and base == #objectives and objectives[i]) or nil
+        if not (objective and objective.part >= 1) then left[#left + 1] = place end
+    end
+    return left
+end
+
+-- ¿Es de élite? Lo es si el juego la marca como de grupo o si algún objetivo se cumple con enemigos
+-- que son casi todos de élite. Si lo que pide se puede conseguir también de otra forma, no cuenta.
+local ELITE_RANKS = { [1] = true, [2] = true, [3] = true } -- élite, élite raro y jefe
+local GROUP_TAG = 1
+local eliteTargets = {}
+
+local function HasEliteTarget(id)
+    if eliteTargets[id] ~= nil then return eliteTargets[id] end
+    local function MostlyElite(ids)
+        local elites, total = 0, 0
+        for _, npc in pairs(ids or {}) do
+            total = total + 1
+            if ELITE_RANKS[N.Get(npc, "rank") or 0] then elites = elites + 1 end
+        end
+        return total > 0 and elites / total >= 0.75 -- puede haber alguno normal suelto entre muchos
+    end
+    local objectives, given, elite = Q.Get(id, "objectives") or {}, Q.Get(id, "sourceItemId"), false
+    for _, o in pairs(objectives[1] or {}) do
+        -- a un aliado de élite se le habla, no se le mata
+        elite = elite or (MostlyElite({ o[1] }) and not N.Get(o[1], "friendlyToFaction"))
+    end
+    for _, o in pairs(objectives[3] or {}) do
+        if o[1] and o[1] ~= given and not next(I.Get(o[1], "objectDrops") or {}) then
+            elite = elite or MostlyElite(I.Get(o[1], "npcDrops"))
+        end
+    end
+    for _, o in pairs(objectives[5] or {}) do
+        if type(o) == "table" and type(o[1]) == "table" then elite = elite or MostlyElite(o[1]) end
+    end
+    eliteTargets[id] = elite
+    return elite
+end
+
+function ns.IsElite(id)
+    if HasEliteTarget(id) then return true end
+    -- el juego puede tardar en saberla: no se guarda, se pregunta cada vez
+    local tag
+    if C_QuestLog.GetQuestTagInfo then
+        local info = Safe(C_QuestLog.GetQuestTagInfo, id)
+        tag = type(info) == "table" and info.tagID or nil
+    else
+        tag = Safe(GetQuestTagInfo, id)
+    end
+    return tag == GROUP_TAG
+end
 
 -- Para otros módulos (QuestGold): "Entrégala a Fulano, Zona", o nil si no hay datos
 function Module.TurnIn(id)

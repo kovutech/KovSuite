@@ -1,5 +1,10 @@
 # Changelog
 
+## [Sin publicar]
+- KovSuite_QuestChain: en la pantalla de una mazmorra, la primera columna enseña también sus misiones que se hacen enteras fuera, como «La solución a la maldición» en Uldaman, y los pasos que las abren. Antes solo salían en el botón «Fuera», abajo. Siguen sin contar para saber si ya puedes entrar.
+- KovSuite_QuestChain: lista flotante. En la pantalla de una mazmorra, el botón «Lista flotante» abre una ventanita que se puede mover, con lo que ya puedes hacer fuera: misiones que coger, que completar y que entregar, de la más cercana a la más lejana en línea recta. Las de élite llevan una etiqueta y van siempre al final, también por cercanía. Al hacer clic en una, Zygor te lleva al sitio (sin Zygor, se marca en TomTom o en el mapa), y desde ahí se marca siempre sola la más cercana, según avanzas y te mueves; si eliges otra, se respeta hasta que termines ese paso. Al coger una suena un ping (`/kqc sonido` lo quita). En las que hay que completar salen todos los objetivos, del rojo al verde según lo que lleves. Arriba resume cuántas hay de cada tipo y cuántas no están disponibles por ahora. Dice cuándo ya las llevas todas y avisa de aquellas para las que te falta nivel. Sigue abierta al cerrar la ventana principal. También con `/kqc flotante`.
+- KovSuite_QuestChain: ya no sale «Krol'dok No More!» en Bastión Krol'dok. Está en los datos, pero nadie la da ni la recoge, y por ella la mazmorra no se daba por completada.
+
 ## [0.3.0]
 - KovSuite_QuestChain: en Mazmorras, cada tarjeta y la pantalla de cada mazmorra o banda dicen en verde si ya has completado todas sus misiones. Antes salía «No hay que llevar ninguna» tanto si estaban hechas como si quedaban otras por hacer dentro; ahora dice cuántas te quedan. Las que no tienen misiones para tu personaje también lo dicen. Con el botón «Ocultar completadas» se quitan de las tarjetas, y se recuerda.
 - Nuevo módulo KovSuite_Disenchant (antes KovGoldSuite 0.1.0): busca en la subasta equipo que da beneficio al desencantarlo, lo compra con un clic y lleva un registro de lo ganado. Recoge solo el historial de KovGoldSuite si sigue activado. `/kgs` y botón en el minimapa.

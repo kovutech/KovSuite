@@ -382,9 +382,41 @@ local function SplitColumns(plan)
         if item.state == "active" or item.state == "ready" then accepted[#accepted + 1] = item
         else AddBefore(item) end
     end
+    for _, item in ipairs(plan.outside) do AddBefore(item) end -- se hacen enteras fuera: no hace falta entrar
     for _, item in ipairs(plan.carried) do accepted[#accepted + 1] = item end
     table.sort(before, function(a, b) return order[a] < order[b] end)
     return { before = before, accept = accepted, inside = plan.inside }
+end
+
+-- Para la lista flotante: lo que se puede hacer ya fuera, { id, kind, text, icon, elite }: lo de la primera
+-- columna y las del diario que se completan o se entregan fuera.
+-- kind: "take" (cogerla), "work" (completarla) o "turnin" (entregarla). Las de «Todavía no» y «Falta la cadena»
+-- no van en la lista: solo se devuelve cuántas son.
+local DOABLE = { go = "take", doing = "work", active = "work", ready = "turnin" }
+
+function View.Doable(id)
+    local list, waiting, plan = {}, 0, ns.Prepare(id)
+    local items = SplitColumns(plan).before
+    for _, item in ipairs(plan.carried) do
+        local place = not item.title and ns.QuestPlace(item.entry.id, id)
+        if place and place.phase == "outside" then items[#items + 1] = item end
+    end
+    for _, item in ipairs(items) do
+        local questID = item.entry.id
+        local _, tag = Describe("before", item)
+        local kind, text, icon = DOABLE[tag], nil, nil
+        if kind == "take" then
+            text, icon = GiverText(questID), "Interface\\GossipFrame\\AvailableQuestIcon"
+        elseif kind == "turnin" then
+            text, icon = GiverText(questID, "to"), "Interface\\GossipFrame\\ActiveQuestIcon"
+        elseif kind == "work" then
+            text = ns.Objectives(questID)[1] or "Complétala: mira su texto en el diario."
+            icon = QuestIcon(questID)
+        end
+        if kind then list[#list + 1] = { id = questID, kind = kind, text = text, icon = icon, elite = ns.IsElite(questID) }
+        else waiting = waiting + 1 end
+    end
+    return list, waiting
 end
 
 local function RenderColumn(column, items, complete)
@@ -394,8 +426,9 @@ local function RenderColumn(column, items, complete)
         local sub, tag = Describe(column.key, item)
         c.id, c.guess = not item.title and item.entry.id or nil, item.guess
         c.Icon:SetTexture(c.id and QuestIcon(c.id) or KIND_ICON.event)
-        c.Title:SetText(item.title or ns.Title(c.id))
-        c.Sub:SetText(sub)
+        local elite = column.key ~= "inside" and c.id and ns.IsElite(c.id) -- dentro lo son casi todas
+        c.Title:SetText((item.title or ns.Title(c.id)) .. (elite and " |cffad1409(élite)|r" or ""))
+        c.Sub:SetText(item.outside and sub .. "\nNo hace falta entrar en la mazmorra." or sub)
         local height = 6 + c.Title:GetStringHeight() + 2 + c.Sub:GetStringHeight() + 7
         local info = tag and TAGS[tag]
         c.Tag:SetShown(info ~= nil)
@@ -421,7 +454,7 @@ local function RenderColumn(column, items, complete)
 end
 
 local STOPS = 5
-local CHIPS = { "plan", "outside", "unsure", "done", "repeatable", "related", "never" }
+local CHIPS = { "plan", "unsure", "done", "repeatable", "related", "never" }
 
 local function CreateStop(i)
     local width = (View.WIDTH - 2 * PAD - (STOPS - 1) * 8) / STOPS
@@ -510,6 +543,15 @@ local function CreatePage(parent)
     other:SetPoint("BOTTOMRIGHT", page.Mark, "TOPRIGHT", 0, 6)
     local clean = Button(head, "Limpiar diario", 140, function() ns.Clean.Toggle() end)
     clean:SetPoint("BOTTOMRIGHT", other, "TOPRIGHT", 0, 6)
+
+    page.Float = Button(head, "Lista flotante", 140, function() if page.id then ns.Float.Toggle(page.id) end end)
+    page.Float:SetPoint("RIGHT", page.Mark, "LEFT", -6, 0)
+    page.Float:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Ventanita con lo que puedes hacer ya fuera: coger, completar y entregar misiones. Clic en una para ir al sitio.", 1, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    page.Float:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     -- columnas
     page.Columns = {}
@@ -616,10 +658,16 @@ local function RenderChips(id)
     end
 end
 
+function View.UpdateFloatButton()
+    if page then page.Float:SetText(ns.Float.IsShown(page.id) and "Quitar flotante" or "Lista flotante") end
+end
+
 local lastPage
 local function RenderPage(id)
     local dungeon, plan, head = ns.Dungeon(id), ns.Prepare(id), page.Head
     SetArt(head, id, head.ArtW, HEAD_H)
+    page.id = id
+    View.UpdateFloatButton()
     if lastPage ~= id then
         lastPage = id
         for _, col in ipairs(page.Columns) do col.Scroll:SetVerticalScroll(0) end
