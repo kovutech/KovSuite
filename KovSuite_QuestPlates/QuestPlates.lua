@@ -6,13 +6,20 @@
 --
 -- Una unidad se considera relacionada si:
 --   1) su tooltip menciona el título de una misión de tu diario, o
---   2) su nombre aparece en el texto de un objetivo de tipo "matar" (monster).
+--   2) su nombre aparece en el texto de un objetivo de tipo "matar" (monster), o
+--   3) en las mazmorras el juego puede ocultar a los addons nombres y tooltips; entonces solo se
+--      sabe, porque lo dice él, si la unidad es de una misión tuya. El objetivo lo busca o lo deduce
+--      QuestChain con sus datos (Module.UnitObjectives); si no puede, sale "!" sin progreso.
+--
+-- Además, dentro de mazmorras y bandas dibuja una X grande sobre la placa de los jefes. No es la marca
+-- del juego: SetRaidTarget está protegida y un addon no puede ponerla solo. La nuestra solo la ves tú.
 
 local DEFAULTS = {
     enabled = true,
     size = 16,             -- tamaño del icono
     anchor = "RIGHT",      -- LEFT, RIGHT, TOP, BOTTOM o CENTER respecto a la barra de vida
     x = 0, y = 0,          -- desplazamiento extra en píxeles desde ese anclaje
+    bosses = true,         -- X sobre los jefes, en mazmorras y bandas
     showComplete = false,  -- marcar también unidades cuya misión ya está completa
     layout = 0,            -- versión de la disposición (migración de ajustes)
 }
@@ -34,6 +41,12 @@ local function DB() return Module.db or DEFAULTS end
 
 local function Print(...)
     print("|cff33ff99KovSuite QuestPlates|r:", ...)
+end
+
+-- El valor, o nil si el juego no deja leerlo ("secreto"): usarlo daría error
+local function Plain(value)
+    if value == nil or (issecretvalue and issecretvalue(value)) then return nil end
+    return value
 end
 
 local lastError  -- último error capturado al actualizar una placa (/kqp debug)
@@ -103,6 +116,8 @@ local function AddObjective(quest, text, objType, finished, have, need)
 end
 
 local function ScanQuestLog()
+    local chain = KovSuite.modules and KovSuite.modules.QuestChain
+    if chain and chain.ResetUnitObjectives then chain.ResetUnitObjectives() end
     wipe(questTitles)
     wipe(objectives)
     wipe(questObjectives)
@@ -170,19 +185,24 @@ end
 ---------------------------------------------------------------------
 local scanTip
 
+-- Devuelve las líneas (false si no hay texto o no se puede leer), si alguna está oculta y cuáles son
+-- nombres de jugador, bajo los que va su progreso
 local function TooltipLines(unit)
     -- API moderna: datos del tooltip sin necesidad de mostrarlo
     if C_TooltipInfo and C_TooltipInfo.GetUnit then
         local data = C_TooltipInfo.GetUnit(unit)
         if data and data.lines then
-            local lines = {}
+            local lines, hidden, players = {}, false, {}
+            local playerLine = Enum and Enum.TooltipDataLineType and Enum.TooltipDataLineType.QuestPlayer
             for i, line in ipairs(data.lines) do
                 if line.leftText == nil and TooltipUtil and TooltipUtil.SurfaceArgs then
                     TooltipUtil.SurfaceArgs(line)
                 end
-                lines[i] = line.leftText
+                lines[i] = Plain(line.leftText) or false
+                if line.leftText ~= nil and not lines[i] then hidden = true end
+                if playerLine and Plain(line.type) == playerLine then players[i] = true end
             end
-            return lines
+            return lines, hidden, players
         end
     end
     -- Alternativa: tooltip oculto
@@ -192,13 +212,15 @@ local function TooltipLines(unit)
     scanTip:SetOwner(UIParent, "ANCHOR_NONE")
     scanTip:ClearLines()
     scanTip:SetUnit(unit)
-    local lines = {}
+    local lines, hidden = {}, false
     for i = 1, scanTip:NumLines() or 0 do
         local fs = _G["KovSuiteQPScanTipTextLeft" .. i]
-        lines[i] = fs and fs:GetText()
+        local text = fs and fs:GetText()
+        lines[i] = Plain(text) or false
+        if text ~= nil and not lines[i] then hidden = true end
     end
     scanTip:Hide()
-    return lines
+    return lines, hidden, {}
 end
 
 -- Una coincidencia por objetivo: { key, kind, text, pending }
@@ -243,7 +265,7 @@ local function GroupNames()
     local set = {}
     local prefix = (IsInRaid and IsInRaid()) and "raid" or "party"
     for i = 1, (GetNumGroupMembers and GetNumGroupMembers() or 0) do
-        local name = UnitName(prefix .. i)
+        local name = Plain((UnitName(prefix .. i)))
         if name then set[name] = true end
     end
     return set
@@ -255,17 +277,21 @@ local function IsGroupName(text, group)
 end
 
 local function MatchTooltip(unit, list)
-    local lines = TooltipLines(unit)
-    local unitName = UnitName(unit)
+    local lines, hidden, players = TooltipLines(unit)
+    local unitName, me = Plain((UnitName(unit))), Plain((UnitName("player")))
     local group = GroupNames()
     local found, progressSeen = false, false
     local quest -- misión cuyo bloque se está leyendo; nil fuera de un bloque propio
+    local block -- la misma, aunque se esté leyendo el progreso de otro
     for i = 2, #lines do
         local text = lines[i]
-        if text then
+        if players[i] then
+            -- el nombre de un jugador, que puede no leerse: solo interesa lo que va debajo del tuyo
+            quest = text and me and CleanTitle(text) == me and block or nil
+        elseif text then
             local title = QuestTitleOf(text)
             if title then
-                found, quest = true, title
+                found, quest, block = true, title, title
             elseif group and IsGroupName(text, group) then
                 quest = nil -- lo que sigue es el progreso de un compañero, no el tuyo
             elseif quest then
@@ -287,7 +313,7 @@ local function MatchTooltip(unit, list)
             end
         end
     end
-    return found, progressSeen
+    return found, progressSeen, hidden
 end
 
 local function MatchKillTargets(name, list)
@@ -299,18 +325,91 @@ local function MatchKillTargets(name, list)
     end
 end
 
+local function IsRelated(unit)
+    local check = C_QuestLog and C_QuestLog.UnitIsRelatedToActiveQuest
+    local ok, related = pcall(check, unit)
+    return ok and Plain(related) == true
+end
+
+-- Objetivos de una unidad cuyo tooltip no se puede leer, según QuestChain (opcional)
+local retry = false
+local RequestRefresh
+
+local function AskQuestChain(unit, list)
+    local chain = KovSuite.modules and KovSuite.modules.QuestChain
+    local guid = Plain(UnitGUID(unit))
+    local level = Plain(UnitLevel(unit))
+    local function Is(check) -- estas preguntas las contesta aunque oculte quién es
+        local ok, yes = pcall(check, unit)
+        return ok and Plain(yes) == true
+    end
+    local rank = Plain(UnitClassification(unit))
+    -- del tooltip se puede ver qué es cada línea, aunque no lo que dice
+    local TYPES = Enum and Enum.TooltipDataLineType or {}
+    local quests, texts, grouped, lines = 0, {}, false, {}
+    local okTip, data = pcall(function() return C_TooltipInfo.GetUnit(unit) end)
+    for i, line in ipairs(okTip and data and Plain(data.lines) or {}) do
+        local kind = Plain(line.type)
+        if kind == nil then -- oculto también: no se cuenta
+        elseif kind == TYPES.QuestTitle then quests = quests + 1
+        elseif kind == TYPES.QuestPlayer then grouped = true
+        elseif kind == TYPES.QuestObjective and line.leftText ~= nil then texts[#texts + 1] = line.leftText end
+        lines[i] = ("tipo %s, texto %s"):format(tostring(kind or "oculto"), Plain(line.leftText) and "visible" or "oculto")
+    end
+    -- en grupo salen también las misiones y las cuentas de los demás, y no se distinguen
+    if grouped or (IsInGroup and IsInGroup()) then quests, texts = 0, {} end
+    local who = {
+        boss = Is(UnitIsBossMob) or Is(UnitIsLieutenant) or rank == "worldboss" or level == -1,
+        id = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)")) or nil,
+        name = Plain((UnitName(unit))),
+        level = level and level > 0 and level or nil,
+        quests = quests > 0 and quests or nil,
+    }
+    local found, loading
+    if chain and chain.UnitObjectives then
+        local ok, result, busy = pcall(chain.UnitObjectives, who)
+        if ok then found, loading = result, busy else lastError = tostring(result) end
+    end
+    for _, o in ipairs(found or {}) do
+        local match = NewMatch(Key(o.text) .. o.kind, o.kind, o.have, o.need, not o.done)
+        if o.open and #texts > 0 then match.raw = texts end -- la cuenta la pone el propio texto del juego
+        AddMatch(list, match)
+    end
+    if #list == 0 and #texts > 0 then
+        list[1] = NewMatch("other", "other", nil, nil, true)
+        list[1].raw = texts
+    end
+    if loading and not retry then
+        retry = true
+        C_Timer.After(2, function()
+            retry = false
+            RequestRefresh()
+        end)
+    end
+    -- queda guardado, para poder revisarlo fuera del juego
+    if Module.db then
+        Module.db.hidden = Module.db.hidden or {}
+        if Module.db.hidden.instance then Module.db.hidden = {} end -- como se guardaba antes: solo el último
+        Module.db.hidden[level or 0] = { place = Plain((GetInstanceInfo())), id = who.id, name = who.name, boss = who.boss, rank = rank,
+            power = Plain((UnitPowerType(unit))), chain = chain ~= nil, loading = loading or false, found = #list, lines = lines, quests = quests, raw = list[1] and list[1].raw ~= nil,
+            kind = list[1] and list[1].kind, lastError = lastError }
+    end
+end
+
 local KIND_ORDER = { kill = 1, item = 2, other = 3 }
 
 -- Devuelve la lista de coincidencias de la unidad (vacía si no tiene nada que ver)
 local function Evaluate(unit)
     local list = {}
     if not UnitExists(unit) or UnitIsPlayer(unit) then return list end
-    local found, progressSeen = MatchTooltip(unit, list)
-    local name = UnitName(unit)
+    local found, progressSeen, hidden = MatchTooltip(unit, list)
+    local name = Plain((UnitName(unit)))
     if name then MatchKillTargets(name, list) end
-    -- misión mencionada sin barra de progreso (p. ej. hablar con alguien): pendiente
-    if found and not progressSeen and #list == 0 then
-        list[1] = NewMatch("other", "other", nil, nil, true)
+    -- es de una misión, pero no se ve de qué objetivo: porque el juego lo oculta o porque no lleva
+    -- progreso (p. ej. hablar con alguien)
+    if #list == 0 and not progressSeen and (found or (hidden or not name) and IsRelated(unit)) then
+        AskQuestChain(unit, list)
+        if #list == 0 then list[1] = NewMatch("other", "other", nil, nil, true) end
     end
     table.sort(list, function(a, b)
         if a.kind ~= b.kind then return KIND_ORDER[a.kind] < KIND_ORDER[b.kind] end
@@ -369,7 +468,39 @@ local function Segment(f, i)
 end
 
 -- entries: lista de { kind, text, pending }
+-- Líneas del tooltip tal cual, para cuando el juego no deja leer la cuenta: se pueden enseñar, pero no medir
+-- ni comparar, así que van aparte y nada se coloca respecto a ellas.
+local MAX_RAW = 3
+
+local function SetRaw(f, texts)
+    f.raw = f.raw or {}
+    f.rawCount = 0
+    for i = 1, MAX_RAW do
+        local line = f.raw[i]
+        if texts and texts[i] ~= nil then
+            if not line then
+                line = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                line:SetShadowOffset(1, -1)
+                line:SetTextColor(1, 0.82, 0)
+                line:SetWordWrap(false)
+                f.raw[i] = line
+            end
+            if pcall(line.SetText, line, texts[i]) then
+                f.rawCount = i
+                line:Show()
+            else
+                line:Hide()
+            end
+        elseif line then
+            line:Hide()
+        end
+    end
+end
+
 local function SetMarkContent(f, entries)
+    local texts
+    for _, e in ipairs(entries) do texts = texts or e.raw end
+    SetRaw(f, texts)
     for i, e in ipairs(entries) do
         local s = Segment(f, i)
         local icon = (e.kind == "kill" or e.kind == "item") and e.kind or (e.pending and "pending" or "done")
@@ -378,7 +509,7 @@ local function SetMarkContent(f, entries)
         -- el "?" de misión completa ya es su propio aviso: solo se apagan espada y saco
         s.Icon:SetDesaturated(not e.pending and icon ~= "done")
         s.Icon:Show()
-        if e.text then
+        if e.text and not texts then
             s.Text:SetText(e.text)
             if e.pending then s.Text:SetTextColor(1, 0.82, 0) else s.Text:SetTextColor(0.3, 1, 0.3) end
             s.Text:Show()
@@ -417,6 +548,16 @@ local function PlaceMark(f, bar)
             x = x + 2 + s.Text:GetStringWidth()
         end
     end
+    -- las líneas van una debajo de otra, junto al icono y hacia fuera de la barra
+    local left, height = db.anchor == "LEFT", 13
+    for i = 1, f.rawCount or 0 do
+        local line = f.raw[i]
+        local y = ((f.rawCount + 1) / 2 - i) * height
+        line:ClearAllPoints()
+        line:SetWidth(260)
+        line:SetJustifyH(left and "RIGHT" or "LEFT")
+        if left then line:SetPoint("RIGHT", f, "LEFT", -4, y) else line:SetPoint("LEFT", f, "LEFT", x + 4, y) end
+    end
     f:SetSize(math.max(x, 1), size)
     f:ClearAllPoints()
     f:SetPoint(ap[1], bar, ap[2], ap[3] + (db.x or 0), ap[4] + (db.y or 0))
@@ -447,9 +588,67 @@ local function HidePlate(plate)
     if f then f:Hide() end
 end
 
+---------------------------------------------------------------------
+-- X sobre los jefes
+---------------------------------------------------------------------
+local BOSS_ICON = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_7"
+local bossMarks = {} -- [placa] = frame
+
+-- Por qué se considera jefe, o nil. El nivel "??" no sirve: también sale en enemigos normales muy superiores a ti.
+local function BossReason(unit, plate)
+    local function Is(check)
+        local ok, yes = pcall(check, unit)
+        return ok and Plain(yes) == true
+    end
+    if Is(UnitIsBossMob) then return "jefe" end
+    if Is(UnitIsLieutenant) then return "lugarteniente" end
+    if Plain(UnitClassification(unit)) == "worldboss" then return "jefe de banda" end
+    for i = 1, 5 do -- los del combate en curso, según el juego
+        local ok, other = pcall(C_NamePlate.GetNamePlateForUnit, "boss" .. i)
+        if ok and other and other == plate then return "combate" end
+    end
+end
+
+local function HideBoss(plate)
+    local f = plate and bossMarks[plate]
+    if f then f:Hide() end
+end
+
+local function UpdateBoss(unit, plate)
+    local db = DB()
+    local _, kind = GetInstanceInfo()
+    local reason = db.enabled and db.bosses and (kind == "party" or kind == "raid") and BossReason(unit, plate)
+    if not reason then HideBoss(plate) return end
+    local f = bossMarks[plate]
+    if not f then
+        f = CreateFrame("Frame", nil, plate)
+        f:SetFrameLevel(plate:GetFrameLevel() + 11)
+        f.Icon = f:CreateTexture(nil, "OVERLAY")
+        f.Icon:SetAllPoints()
+        f.Icon:SetTexture(BOSS_ICON)
+        bossMarks[plate] = f
+    end
+    local size, bar = math.max(32, db.size * 2), AnchorFrame(plate)
+    f:SetSize(size, size)
+    f:ClearAllPoints()
+    if db.anchor == "TOP" then -- arriba ya está la marca de misión
+        f:SetPoint("RIGHT", bar, "LEFT", -4, 0)
+    else
+        f:SetPoint("BOTTOM", bar, "TOP", 0, 18) -- por encima del nombre
+    end
+    f:Show()
+    if Module.db then -- para poder revisarlo fuera del juego
+        Module.db.bossSeen = Module.db.bossSeen or {}
+        local place = Plain((GetInstanceInfo())) or "?"
+        Module.db.bossSeen[place .. " " .. tostring(Plain(UnitLevel(unit)) or "?")] = reason
+    end
+end
+
 local function UpdateUnit(unit)
     local plate = C_NamePlate.GetNamePlateForUnit(unit)
     if not plate then return end -- placa protegida (p. ej. aliados en mazmorras)
+    local okBoss, bossError = pcall(UpdateBoss, unit, plate)
+    if not okBoss then lastError = tostring(bossError) end
     local db = DB()
     local entries = db.enabled and Visible(Evaluate(unit), db.showComplete) or {}
     if #entries == 0 then
@@ -470,12 +669,12 @@ end
 local function UpdateAll()
     for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
         local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
-        if unit then SafeUpdate(unit) else HidePlate(plate) end
+        if unit then SafeUpdate(unit) else HidePlate(plate) HideBoss(plate) end
     end
 end
 
 local refreshPending = false
-local function RequestRefresh()
+function RequestRefresh()
     if refreshPending then return end
     refreshPending = true
     C_Timer.After(0.2, function()
@@ -828,6 +1027,11 @@ local function BuildOptions()
         UpdateAll()
     end)
     cbDone:SetPoint("TOPLEFT", cbOn, "BOTTOMLEFT", 0, -4)
+    local cbBoss = MakeCheck(panel, "X sobre los jefes de mazmorra", function(v)
+        if Module.db then Module.db.bosses = v end
+        UpdateAll()
+    end)
+    cbBoss:SetPoint("TOPLEFT", cbDone, "BOTTOMLEFT", 0, -4)
 
     SyncPanel = function()
         local db = DB()
@@ -841,6 +1045,7 @@ local function BuildOptions()
         sY.Value:SetText(db.y or 0)
         cbOn:SetChecked(db.enabled)
         cbDone:SetChecked(db.showComplete)
+        cbBoss:SetChecked(db.bosses)
         anchorText:SetText("Anclaje: |cffffffff" .. (ANCHOR_NAMES[db.anchor] or db.anchor) .. "|r")
     end
 
@@ -905,6 +1110,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         self:RegisterEvent("QUEST_ACCEPTED")
         self:RegisterEvent("QUEST_REMOVED")
         self:RegisterUnitEvent("UNIT_QUEST_LOG_CHANGED", "player")
+        pcall(self.RegisterEvent, self, "INSTANCE_ENCOUNTER_ENGAGE_UNIT") -- empieza el combate con un jefe
         UpdateAll()
     elseif event == "NAME_PLATE_UNIT_ADDED" then
         SafeUpdate(arg1)
@@ -913,7 +1119,9 @@ frame:SetScript("OnEvent", function(self, event, arg1)
             if UnitExists(arg1) then SafeUpdate(arg1) end
         end)
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
-        HidePlate(C_NamePlate.GetNamePlateForUnit(arg1))
+        local plate = C_NamePlate.GetNamePlateForUnit(arg1)
+        HidePlate(plate)
+        HideBoss(plate)
     else
         RequestRefresh()
     end
@@ -937,6 +1145,7 @@ local function ShowHelp()
     print("  /kqp tamaño <10-48> - tamaño del icono")
     print("  /kqp posición izquierda | derecha | arriba | abajo | centro")
     print("  /kqp completas - marcar también misiones ya completas (sí/no)")
+    print("  /kqp jefes - X sobre los jefes de mazmorras y bandas (sí/no)")
     print("  /kqp debug - diagnóstico sobre tu objetivo actual")
 end
 
@@ -987,6 +1196,11 @@ SlashCmdList.KOVSUITEQP = function(msg)
         UpdateAll()
         if RefreshPanel then RefreshPanel() end
         Print("marcar misiones completas: " .. (db.showComplete and "sí" or "no"))
+    elseif cmd == "jefes" then
+        db.bosses = not db.bosses
+        UpdateAll()
+        if RefreshPanel then RefreshPanel() end
+        Print("X sobre los jefes: " .. (db.bosses and "sí" or "no"))
     elseif cmd == "debug" then
         ScanQuestLog()
         local nTitles, nKill, nItem = 0, 0, 0
@@ -998,10 +1212,21 @@ SlashCmdList.KOVSUITEQP = function(msg)
             nTitles, nKill, nItem, #C_NamePlate.GetNamePlates()))
         if UnitExists("target") then
             local fromTip, fromLog = {}, {}
-            MatchTooltip("target", fromTip)
-            MatchKillTargets(UnitName("target") or "", fromLog)
+            local name = Plain((UnitName("target")))
+            local ok, found, _, hidden = pcall(MatchTooltip, "target", fromTip)
+            if name then MatchKillTargets(name, fromLog) end
+            -- queda guardado, para poder revisarlo fuera del juego
+            db.report = {
+                instance = Plain((GetInstanceInfo())), nameHidden = name == nil, tooltipHidden = ok and hidden or false,
+                tooltipError = not ok and tostring(found) or nil, related = IsRelated("target"),
+                titles = nTitles, kill = nKill, item = nItem, result = Describe(Evaluate("target")), lastError = lastError,
+            }
+            Print(("nombre oculto: %s · tooltip oculto: %s · el juego dice que es de una misión: %s"):format(
+                name and "no" or "sí", ok and hidden and "sí" or "no", IsRelated("target") and "sí" or "no"))
             Print(("objetivo '%s': tooltip=%s · objetivo de matar=%s · resultado=%s"):format(
-                UnitName("target") or "?", Describe(fromTip), Describe(fromLog), Describe(Evaluate("target"))))
+                name or "?", Describe(fromTip), Describe(fromLog), Describe(Evaluate("target"))))
+            Print("¿es un jefe?: " .. (BossReason("target", C_NamePlate.GetNamePlateForUnit("target")) or "no")
+                .. " · clase: " .. tostring(Plain(UnitClassification("target")) or "oculta"))
             for i, line in ipairs(TooltipLines("target")) do
                 if i > 1 and line then
                     print("   ", line, QuestTitleOf(line) and "|cff33ff33<- misión|r" or "")
