@@ -703,10 +703,12 @@ local realPlate
 local function MeasureRealPlate()
     for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
         local bar = AnchorFrame(plate)
+        -- el juego puede ocultar las medidas de las placas: entonces no se pueden usar
         local w, h = bar:GetSize()
-        if w and h and w > 10 and h > 2 then
-            local s = bar:GetEffectiveScale()
-            realPlate = { w = w * s, h = h * s, scale = plate:GetEffectiveScale() }
+        w, h = Plain(w), Plain(h)
+        local s, scale = Plain(bar:GetEffectiveScale()), Plain(plate:GetEffectiveScale())
+        if w and h and s and scale and w > 10 and h > 2 then
+            realPlate = { w = w * s, h = h * s, scale = scale }
             return true
         end
     end
@@ -1049,11 +1051,15 @@ local function BuildOptions()
         anchorText:SetText("Anclaje: |cffffffff" .. (ANCHOR_NAMES[db.anchor] or db.anchor) .. "|r")
     end
 
-    panel:SetScript("OnShow", function()
-        MeasureRealPlate()
+    -- Medir una placa es solo un extra: si falla, el panel se rellena igual
+    local function Fill()
+        local ok, err = pcall(MeasureRealPlate)
+        if not ok then realPlate, lastError = nil, tostring(err) end
         SyncPanel()
         Refresh()
-    end)
+    end
+    panel:SetScript("OnShow", Fill)
+    Fill() -- ya relleno, por si el juego no avisa la primera vez que se abre
 
     -- Para los comandos /kqp: refleja los cambios si el panel está abierto
     RefreshPanel = function()

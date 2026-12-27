@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.4.1]
+- KovSuite_QuestPlates: el panel de configuración podía salir a medias, sin la marca de ejemplo ni los tiradores de tamaño y posición. Pasaba si el juego no dejaba leer las medidas de una placa de nombre a la vista.
+
 ## [0.4.0]
 - KovSuite_QuestPlates: dentro de mazmorras y bandas, una X roja grande sobre la placa de los jefes. La dibuja el addon y solo la ves tú: el juego no deja que un addon ponga solo las marcas de objetivo. `/kqp jefes` o el panel de configuración la quitan.
 - KovSuite_QuestPlates: preparado para cuando el juego oculta a los addons el nombre o el tooltip de los enemigos, como puede pasar en las mazmorras. Si no se puede leer el progreso, pero el juego dice que el enemigo es de una misión tuya, sale la bolsa o la espada según los datos de QuestChain y, si no se puede saber, «!». Cuando no se sabe la cuenta exacta, enseña al lado las líneas de misión del propio tooltip. `/kqp debug` explica qué se ha podido leer.
