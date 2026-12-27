@@ -8,8 +8,9 @@ local DEFAULTS = {
     hideDone = false, onlyMine = true, hideComplete = false,
     minimap = true, minimapAngle = 200, dungeonMinimap = true, dungeonMinimapAngle = 225, scale = 1,
     floatSound = true, -- sonido al coger una misión de la lista flotante
-    floatFollow = false, -- si la lista flotante estaba marcando sola la más cercana
-    float = false, -- lista flotante; su mazmorra y su sitio van en floatDungeon y floatPos
+    arrow = true, -- flecha hacia el paso actual de la lista flotante; su sitio va en arrowPos, y su aspecto, en arrowColor y arrowAlpha
+    floatMark = false, -- si además se marca cada paso en Zygor, TomTom o el mapa
+    float = false, -- lista flotante; su mazmorra, su sitio y su alto van en floatDungeon, floatPos y floatHeight
 }
 local Module = KovSuite:RegisterModule("QuestChain", DEFAULTS)
 ns.Module = Module
@@ -361,6 +362,7 @@ end
 
 -- Devuelve el estado y la lista de motivos { text, kind }:
 --   kind "never" = ya no se puede · "block" = falta algo · "unknown" = no se puede comprobar
+--   chain: lo que falta es otra misión de la cadena, no nivel, reputación…
 -- Estados: done, ready (para entregar), active, available, blocked, never
 local function Compute(id)
     if IsActive(id) then
@@ -369,8 +371,8 @@ local function Compute(id)
     if IsDone(id) then return "done", {} end
 
     local reasons, blocked, never = {}, false, false
-    local function Add(kind, text)
-        reasons[#reasons + 1] = { kind = kind, text = text }
+    local function Add(kind, text, chain)
+        reasons[#reasons + 1] = { kind = kind, text = text, chain = chain }
         if kind == "block" then blocked = true elseif kind == "never" then never = true end
     end
     local function Num(field)
@@ -428,27 +430,27 @@ local function Compute(id)
         for _, pre in ipairs(single) do ok = ok or IsDone(pre) end
         if not ok then
             if #single == 1 then
-                Add("block", "Antes tienes que completar " .. Quoted(single[1]) .. ".")
+                Add("block", "Antes tienes que completar " .. Quoted(single[1]) .. ".", true)
             else
                 local names = {}
                 for i, pre in ipairs(single) do names[i] = Quoted(pre) end
-                Add("block", "Antes tienes que completar una de estas: " .. table.concat(names, ", ") .. ".")
+                Add("block", "Antes tienes que completar una de estas: " .. table.concat(names, ", ") .. ".", true)
             end
         end
     elseif group then
         for _, pre in ipairs(group) do
             if not GroupMemberDone(pre) then
-                Add("block", "Antes tienes que completar " .. Quoted(math.abs(pre)) .. ".")
+                Add("block", "Antes tienes que completar " .. Quoted(math.abs(pre)) .. ".", true)
             end
         end
     end
 
     local parent, withID = Num("parentQuest"), Num("availableStartingWith")
     if parent and not IsActive(parent) then
-        Add("block", "Tienes que llevar " .. Quoted(parent) .. " en el diario.")
+        Add("block", "Tienes que llevar " .. Quoted(parent) .. " en el diario.", true)
     end
     if withID and not IsActive(withID) and not IsDone(withID) then
-        Add("block", "Antes tienes que coger " .. Quoted(withID) .. ".")
+        Add("block", "Antes tienes que coger " .. Quoted(withID) .. ".", true)
     end
     local disabler = Num("disabledByQuest")
     if disabler and IsActive(disabler) then
@@ -456,7 +458,7 @@ local function Compute(id)
     end
     for _, crumb in ipairs(Q.Get(id, "breadcrumbs") or {}) do
         if IsActive(crumb) then
-            Add("block", "Entrega o abandona primero " .. Quoted(crumb) .. ", que te lleva a esta.")
+            Add("block", "Entrega o abandona primero " .. Quoted(crumb) .. ", que te lleva a esta.", true)
         end
     end
 
@@ -578,6 +580,29 @@ Prerequisites = function(id)
     return list
 end
 
+-- Para la ruta: lo que falta de la cadena justo antes de esta, { id, stage }.
+-- stage: "take" (basta con cogerla) o "turnin" (hay que entregarla)
+function ns.Needs(id)
+    local list = {}
+    for _, pre in ipairs(Prerequisites(id)) do
+        if not pre.satisfied then list[#list + 1] = { id = pre.id, stage = pre.carry and "take" or "turnin" } end
+    end
+    for _, crumb in ipairs(Q.Get(id, "breadcrumbs") or {}) do
+        if IsActive(crumb) then list[#list + 1] = { id = crumb, stage = "turnin" } end
+    end
+    return list
+end
+
+-- ¿Le falta algo que no se arregla siguiendo la cadena (nivel, reputación, profesión…)?
+function ns.HardBlocked(id)
+    local state, reasons = ns.State(id)
+    if state == "never" then return true end
+    for _, reason in ipairs(reasons) do
+        if reason.kind == "block" and not reason.chain then return true end
+    end
+    return false
+end
+
 -- Pasos en orden, acabando en la propia misión: { id, state, done, alternatives, carry }
 function ns.Path(id)
     local steps, seen = {}, {}
@@ -670,7 +695,9 @@ function ns.Starters(id) return Sources(Q.Get(id, "startedBy")) end
 function ns.Finishers(id) return Sources(Q.Get(id, "finishedBy")) end
 
 -- Dónde se hace una misión: una entrada por objetivo
--- { name, item, index, extra, spots = { { map, zone, area, x, y, name, place } } }; place es su número en la lista.
+-- { name, kind, mob, item, index, extra, within, spots = { { map, zone, area, x, y, name, place } } }; place es su número en la lista.
+-- kind: "kill", "talk", "object", "item" o "event"; mob: el único enemigo que suelta el objeto;
+-- within: también consta en un sitio sin coordenadas, como el interior de una mazmorra.
 -- Solo puntos con coordenadas. Los datos no cambian, así que se calcula una vez por misión.
 local MAX_DROPS, MAX_SPOTS = 60, 1500 -- hay objetos que suelta medio mundo
 local workPlaces = {}
@@ -683,12 +710,15 @@ function ns.WorkPlaces(id)
         if type(spawns) ~= "table" then return end
         for area, points in pairs(spawns) do
             local map = MapOfArea(area)
+            if not map then list[#list].within = true end
             if map and type(points) == "table" then
                 local zone = AreaName(area)
                 for _, point in pairs(points) do
                     if #spots >= MAX_SPOTS then return end
                     if type(point) == "table" and point[1] and point[1] >= 0 then
                         spots[#spots + 1] = { map = map, zone = zone, area = area, x = point[1], y = point[2], name = name, place = #list }
+                    else
+                        list[#list].within = true
                     end
                 end
             end
@@ -704,30 +734,32 @@ function ns.WorkPlaces(id)
     end
     local function Objective(name, info)
         local entry = info or {}
-        entry.name, entry.spots = name, {}
+        entry.name, entry.spots, entry.number = name, {}, #list + 1
         list[#list + 1] = entry
         return entry.spots
     end
     local objectives, given = Q.Get(id, "objectives") or {}, Q.Get(id, "sourceItemId")
-    for _, o in pairs(objectives[1] or {}) do AddFrom(Objective(N.Get(o[1], "name")), N, { o[1] }) end
-    for _, o in pairs(objectives[2] or {}) do AddFrom(Objective(O.Get(o[1], "name")), O, { o[1] }) end
+    for _, o in pairs(objectives[1] or {}) do AddFrom(Objective(N.Get(o[1], "name"), { kind = N.Get(o[1], "friendlyToFaction") and "talk" or "kill", npcs = { o[1] } }), N, { o[1] }) end
+    for _, o in pairs(objectives[2] or {}) do AddFrom(Objective(O.Get(o[1], "name"), { kind = "object" }), O, { o[1] }) end
     for _, o in pairs(objectives[3] or {}) do
         if o[1] and o[1] ~= given then -- el que te da la propia misión solo hay que llevarlo
-            local spots = Objective(I.Get(o[1], "name"), { item = o[1] })
+            local npcs = I.Get(o[1], "npcDrops") or {}
+            local only = #npcs == 1 and not next(I.Get(o[1], "objectDrops") or {}) and N.Get(npcs[1], "name") or nil
+            local spots = Objective(I.Get(o[1], "name"), { kind = "item", item = o[1], mob = only, npcs = npcs })
             AddFrom(spots, N, I.Get(o[1], "npcDrops"))
             AddFrom(spots, O, I.Get(o[1], "objectDrops"))
         end
     end
     for _, o in pairs(objectives[5] or {}) do
         if type(o) == "table" and type(o[1]) == "table" then
-            AddFrom(Objective(type(o[3]) == "string" and o[3] or N.Get(o[1][1], "name")), N, o[1])
+            AddFrom(Objective(type(o[3]) == "string" and o[3] or N.Get(o[1][1], "name"), { kind = "kill", npcs = o[1] }), N, o[1])
         end
     end
     local trigger = Q.Get(id, "triggerEnd")
-    if trigger then AddSpawns(Objective(trigger[1]), trigger[2], trigger[1]) end
+    if trigger then AddSpawns(Objective(trigger[1], { kind = "event" }), trigger[2], trigger[1]) end
     for _, extra in pairs(Q.Get(id, "extraObjectives") or {}) do
         local text = type(extra[3]) == "string" and extra[3] or nil
-        if type(extra[1]) == "table" then AddSpawns(Objective(text, { extra = true, index = extra[4] }), extra[1], text) end
+        if type(extra[1]) == "table" then AddSpawns(Objective(text, { kind = "event", extra = true, index = extra[4] }), extra[1], text) end
     end
     return list
 end
@@ -739,14 +771,14 @@ function ns.ObjectiveList(id)
         if o.text and o.text ~= "" then
             local need = o.numRequired or 0
             local part = o.finished and 1 or need > 0 and math.min((o.numFulfilled or 0) / need, 1) or 0
-            list[#list + 1] = { text = o.text, part = part }
+            list[#list + 1] = { text = o.text, part = part, have = o.numFulfilled, need = o.numRequired }
         end
     end
     return list
 end
 
 -- Los sitios de los objetivos que faltan. Cada uno se busca en el diario por su nombre (el de los datos
--- o el del juego, que a veces no coinciden) y, si no aparece, por su orden.
+-- o el del juego, que a veces no coinciden) y, si no aparece, por su orden. Queda anotado en place.live.
 function ns.PlacesLeft(id)
     local places, objectives, left, base = ns.WorkPlaces(id), ns.ObjectiveList(id), {}, 0
     for _, place in ipairs(places) do
@@ -764,6 +796,7 @@ function ns.PlacesLeft(id)
     for i, place in ipairs(places) do
         local objective = Find(place.name) or Find(place.item and C_Item and Safe(C_Item.GetItemNameByID, place.item))
             or objectives[place.index or 0] or (not place.extra and base == #objectives and objectives[i]) or nil
+        place.live = objective
         if not (objective and objective.part >= 1) then left[#left + 1] = place end
     end
     return left
@@ -822,6 +855,146 @@ function Module.TurnIn(id)
     if not source then return nil end
     local zone = source.spot and (source.spot.zone or ns.MapName(source.spot.map))
     return (source.kind == "npc" and "Entrégala a " or "Entrégala en ") .. source.name .. (zone and ", " .. zone or "")
+end
+
+-- Para QuestPlates, cuando el juego no le deja leer el tooltip de un enemigo: a qué objetivos del diario
+-- corresponde. who = { id, name, level, boss, quests }, con lo que se sepa;
+-- quests es de cuántas misiones tuyas es. Con el id o el nombre es seguro; si no, se
+-- deduce: de los enemigos de esta mazmorra que piden tus misiones y tienen ese nivel, lo que valga para todos.
+-- Devuelve { { kind, text, have, need, done, open } } (open: el tipo es seguro, pero no la cuenta) o nil si no se puede saber; y si aún se están cargando los datos.
+local unitCache, npcHome = {}, {}
+function Module.ResetUnitObjectives() unitCache = {} end
+
+local function LivesIn(npc, dungeon)
+    local home = npcHome[npc]
+    if not home then
+        home = {}
+        for area in pairs(N.Get(npc, "spawns") or {}) do
+            local id = ns.InsideArea(area)
+            if id then home[id] = true end
+        end
+        npcHome[npc] = home
+    end
+    return home[dungeon]
+end
+
+function Module.UnitObjectives(who)
+    if not Connect() then return nil end
+    local known = who.id or who.name
+    if not known and not ns.ready then
+        ns.Start() -- la lista de mazmorras sale del índice
+        return nil, true
+    end
+    local key = known or (who.boss and "jefe" or "nivel") .. (who.level or "?") .. "/" .. (who.quests or "?")
+    if unitCache[key] ~= nil then return unitCache[key] or nil end
+    unitCache[key] = false
+    local dungeon = not known and ns.CurrentDungeon() or nil
+    if not known and not dungeon then return nil end
+
+    local bosses = {} -- los que son el único enemigo que sirve para algo que se pide una sola vez
+    local places, mobs = {}, {} -- mobs[npc] = { [sitio] = misión }
+    for i = 1, C_QuestLog.GetNumQuestLogEntries() or 0 do
+        local info = C_QuestLog.GetInfo(i)
+        if info and not info.isHeader and info.questID and ns.Exists(info.questID) then
+            ns.PlacesLeft(info.questID) -- anota en place.live cómo va cada objetivo
+            for _, place in ipairs(ns.WorkPlaces(info.questID)) do
+                if place.npcs and (place.kind == "kill" or place.kind == "item") then
+                    places[#places + 1] = place
+                    local need = place.live and place.live.need or 0
+                    local single = #place.npcs <= 2 and need <= 1 -- alguno consta con dos números
+                    for _, npc in pairs(place.npcs) do
+                        local fits
+                        if who.id then fits = npc == who.id
+                        elseif who.name then fits = N.Get(npc, "name") == who.name
+                        else fits = LivesIn(npc, dungeon) end
+                        if single then bosses[npc] = true end
+                        if fits then
+                            mobs[npc] = mobs[npc] or {}
+                            mobs[npc][place] = info.questID
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- se queda con los que cumplen; si no cumple ninguno, no descarta nada
+    local function Keep(test)
+        local same = {}
+        for npc, set in pairs(mobs) do
+            if test(npc) then same[npc] = set end
+        end
+        if next(same) then mobs = same end
+    end
+    if not known then
+        -- primero, jefe o enemigo normal: a un nivel puede haber de los dos y piden cosas distintas
+        Keep(function(npc) return (bosses[npc] or false) == (who.boss or false) end)
+        if who.quests then
+            local function Count(npc, pendingOnly)
+                local seen, n = {}, 0
+                for place, quest in pairs(mobs[npc]) do
+                    if not seen[quest] and not (pendingOnly and place.live and place.live.part >= 1) then
+                        seen[quest], n = true, n + 1
+                    end
+                end
+                return n
+            end
+            local found
+            for _, pendingOnly in ipairs({ false, true }) do -- no consta si el juego cuenta también lo ya hecho
+                if not found then
+                    for npc in pairs(mobs) do found = found or Count(npc, pendingOnly) == who.quests end
+                    if found then Keep(function(npc) return Count(npc, pendingOnly) == who.quests end) end
+                end
+            end
+        end
+        if who.level then
+            Keep(function(npc)
+                local low = N.Get(npc, "minLevel") or 0
+                return who.level >= low and who.level <= (N.Get(npc, "maxLevel") or low)
+            end)
+        end
+    end
+    if not next(mobs) then return nil end
+
+    local list, open = {}, false
+    local sure = {} -- tipos con algo pendiente que valga seguro
+    for _, place in ipairs(places) do
+        local all, some = true, false
+        for _, set in pairs(mobs) do
+            if set[place] then some = true else all = false end
+        end
+        if known and some or all then
+            local live = place.live
+            local done = live ~= nil and live.part >= 1
+            list[#list + 1] = { kind = place.kind, text = live and live.text or place.name or "", have = live and live.have,
+                need = live and live.need, done = done }
+            if not done then sure[place.kind] = true end
+        elseif some and not (place.live and place.live.part >= 1) then
+            open = true
+        end
+    end
+    -- puede haber varios enemigos posibles, cada uno con su cuenta, pero todos con algo pendiente del mismo tipo
+    for _, kind in ipairs({ "kill", "item" }) do
+        local every, have, need, same = not known and not sure[kind], nil, nil, true
+        for _, set in pairs(mobs) do
+            local any = false
+            for place in pairs(set) do
+                local live = place.live
+                if place.kind == kind and not (live and live.part >= 1) then
+                    if have == nil then have, need = live and live.have or false, live and live.need or false end
+                    same = same and have == (live and live.have or false) and need == (live and live.need or false)
+                    any = true
+                end
+            end
+            every = every and any
+        end
+        if every then
+            sure[kind] = true
+            list[#list + 1] = { kind = kind, text = "", have = same and have or nil, need = same and need or nil, open = not (same and have and need) }
+        end
+    end
+    if open and not next(sure) then list = {} end -- hay algo pendiente, pero no se sabe si es de este
+    unitCache[key] = #list > 0 and list or false
+    return unitCache[key] or nil
 end
 
 function ns.Objectives(id) return Q.Get(id, "objectivesText") or {} end

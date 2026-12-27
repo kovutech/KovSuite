@@ -12,5 +12,10 @@ Clean.lua
 Window.lua
 DungeonView.lua
 CleanView.lua
+TravelNet.lua
+TravelMap.lua
+Travel.lua
+Route.lua
+Arrow.lua
 Float.lua
 Minimap.lua

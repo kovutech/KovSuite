@@ -1,120 +1,188 @@
 -- KovSuite - Quest Chain: lista flotante
--- Ventanita que se puede mover, con lo que ya se puede hacer de la primera columna de una mazmorra:
--- coger misiones, completarlas y entregarlas, de lo más cercano a lo más lejano en línea recta, con las
--- de élite siempre al final.
--- Al hacer clic en una, Zygor (o la marca del mapa) lleva al sitio, y desde ahí se marca siempre sola
--- la más cercana. Si eliges otra que no lo es, se respeta hasta que termines ese paso. Se abre desde la pantalla de la mazmorra o con /kqc flotante, y
--- sigue abierta al cerrar la ventana principal y entre sesiones.
+-- Ventanita que se puede mover, con la ruta de una mazmorra paso a paso: lo que hay que hacer fuera,
+-- la entrada, lo de dentro y lo que se entrega al salir. El orden lo calcula Route.lua para andar lo
+-- menos posible y la flecha (Arrow.lua) lleva siempre al primer paso. Las de élite van donde toque,
+-- marcadas en rojo. Si haces clic en otro paso, se va antes a ese y se recalcula el resto.
+-- Se abre desde la pantalla de la mazmorra o con /kqc flotante, y sigue abierta al cerrar la ventana
+-- principal y entre sesiones.
 
 local _, ns = ...
 local DB, Print = ns.DB, ns.Print
+local Route, Arrow, Travel = ns.Route, ns.Arrow, ns.Travel
 
 local Float = {}
 ns.Float = Float
 
 local Style = KovSuite.Style
 local Block, Text = Style.Block, Style.Text
-local PARCHMENT, PARCHMENT_HOVER = Style.COLORS.parchment, Style.COLORS.parchmentHover
-local GREEN, BACK = Style.COLORS.green, Style.COLORS.iconBack
+local PARCHMENT, PARCHMENT_HOVER, PARCHMENT_LATER = Style.COLORS.parchment, Style.COLORS.parchmentHover, { 0.86, 0.78, 0.60 }
+local GREEN, RED, BACK = Style.COLORS.green, Style.COLORS.red, Style.COLORS.iconBack
 
-local WIDTH, HEAD_H, ROW_H, GAP, PAD = 270, 55, 38, 4, 8
-local MAX_LIST_H = 340 -- alto máximo de la lista; con más, se desplaza con la rueda
+local WIDTH, HEAD_H, GAP, PAD = 290, 116, 4, 8
+local MAX_LIST_H = 420 -- alto máximo de la lista, si no se elige otro; con más, se desplaza con la rueda
+local MIN_LIST_H = 90
 local BAR_W = 20       -- hueco para la barra de desplazamiento
+local SIDE = 24        -- franja del número
 
-local SWITCH_MARGIN = 30 -- metros de ventaja para cambiar de destino, para que no salte entre dos iguales
-local SORT_EVERY = 2    -- segundos entre reordenaciones mientras te mueves
+local TICK = 0.1       -- segundos entre comprobaciones de los metros
+local MARK_EVERY = 2   -- y entre comprobaciones de la marca de Zygor
+local RETHINK_EVERY, RETHINK_MOVED = 3, 60 -- cada cuánto se repasa el orden, si te has movido esos metros
+local PLAN_EVERY, PLAN_MOVED = 3, 80 -- cada cuánto se repasa cómo llegar, si te has movido esos metros
+local AT_DOCK = 80     -- metros del muelle a los que se entiende que esperas el barco
+local MARK_MARGIN = 30 -- metros de ventaja para cambiar la marca a otro sitio del mismo paso
 
-local win, rows = nil, {}
-local current = {}     -- lo que se enseña: { id, kind, text, icon, order, spots, spot, distance, near }; near: distancia a cada objetivo
+local win
+local rows, heads = {}, {} -- piezas de la lista, que se reutilizan
+local data             -- lo que devuelve Route.Build
+local steps = {}       -- lo que se enseña, en orden: { key, tasks, title, sub, detail, elite, section, spots, points }
+local order = {}       -- claves de los pasos en el orden que se sigue
+local chosen           -- clave del paso que has elegido tú, o nil
 local note             -- aviso del pie: las que piden más nivel, o nil
-local Draw             -- definida más abajo
-local target           -- a la que vas: { id, kind, place, done, spot, title, way }: objetivo al que apunta, cuántos tenía hechos y su marca
-local following, manual = false, false -- si se va marcando sola la más cercana, y si la actual la elegiste tú
-local StartAdvance     -- definida más abajo
+local solvedAt         -- dónde estabas al calcular la ruta: { continente, x, y }
+local plan, planKey, plannedAt -- cómo llegar al paso actual (Travel.Plan), de qué paso es y dónde estabas
+local riding           -- barco, zepelín o tranvía que estás esperando o en el que vas: { leg, dock, limit }
+local way, wayKey, waySpot -- marca de Zygor, de qué paso es y su sitio
+local quietUntil = 0   -- al entrar en el juego se espera a que el diario esté cargado
 
 ---------------------------------------------------------------------
--- Distancias, con las funciones del juego
+-- Textos de cada paso
 ---------------------------------------------------------------------
--- Continente y posición en metros de un punto de un mapa (de 0 a 1), o nil
-local function WorldPos(map, x, y)
-    if not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then return nil end
-    local ok, continent, pos = pcall(C_Map.GetWorldPosFromMapPos, map, CreateVector2D(x, y))
-    if not (ok and continent and pos) then return nil end
-    return continent, pos.x, pos.y
+-- Del rojo al verde, pasando por el ámbar, según lo que lleves del objetivo.
+-- Tonos oscuros para el pergamino y claros para la ventana de ayuda.
+local ON_PARCHMENT = { { 0.68, 0.08, 0.04 }, { 0.62, 0.38, 0 }, { 0.08, 0.42, 0.10 } }
+local ON_DARK = { { 1, 0.30, 0.25 }, { 1, 0.80, 0.20 }, { 0.35, 0.95, 0.35 } }
+
+local function ColorObjective(objective, colors)
+    local from, to, t = colors[1], colors[2], objective.part * 2
+    if t > 1 then from, to, t = colors[2], colors[3], t - 1 end
+    local c = {}
+    for i = 1, 3 do c[i] = math.floor((from[i] + (to[i] - from[i]) * t) * 255 + 0.5) end
+    return ("|cff%02x%02x%02x%s|r"):format(c[1], c[2], c[3], objective.text)
 end
 
-local function PlayerPos()
-    local map = ns.PlayerMap()
-    if not (map and C_Map.GetPlayerMapPosition) then return nil end
-    local ok, pos = pcall(C_Map.GetPlayerMapPosition, map, "player")
-    if not (ok and pos) then return nil end -- dentro de una mazmorra no se sabe
-    return WorldPos(map, pos.x, pos.y)
+local function Quoted(id) return "«" .. ns.Title(id) .. "»" end
+
+local function Join(list)
+    if #list < 2 then return list[1] or "" end
+    return table.concat(list, ", ", 1, #list - 1) .. " y " .. list[#list]
 end
 
--- Sitios con coordenadas a los que hay que ir por esa tarea, cada uno con su nombre
-local function SpotsFor(item)
-    local spots = {}
-    local function AddSources(sources)
-        for _, source in ipairs(sources) do
-            if ns.CanMark(source.spot) then
-                source.spot.name = source.from and source.from.name or source.name
-                spots[#spots + 1] = source.spot
+-- Todos los objetivos de una misión del diario, uno por línea
+local function AllObjectives(id, colors)
+    local parts = {}
+    for i, objective in ipairs(ns.ObjectiveList(id)) do parts[i] = ColorObjective(objective, colors) end
+    return #parts > 0 and table.concat(parts, "\n") or nil
+end
+
+local function WhoTitle(who)
+    if not who then return "No consta con quién" end
+    if who.kind == "npc" then return "Habla con " .. who.name end
+    if who.kind == "item" then
+        return who.from and who.from.kind == "npc" and "Mata a " .. who.from.name or "Consigue " .. who.name
+    end
+    return "Busca: " .. who.name
+end
+
+-- Título, texto corto (o nil) y texto del paso actual, con todos los objetivos
+local function Describe(step)
+    local task = step.tasks[1]
+    if task.kind == "enter" then
+        local text = #data.before > 0 and "Cuando termines lo de antes."
+            or data.waiting > 0 and "Ya llevas todo lo que puedes coger por ahora." or "Ya llevas todo lo que se coge fuera."
+        return "Entra en " .. data.name, nil, text
+    elseif task.kind == "work" then
+        local place, title, short = task.place, nil, nil
+        if not place or not place.name or place.name == "" then title = "Completa " .. Quoted(task.quest)
+        elseif place.kind == "item" then
+            title = place.mob and "Mata a " .. place.mob or "Consigue " .. place.name
+            short = place.mob and "Consigue " .. place.name or nil
+        elseif place.kind == "kill" then title = "Mata a " .. place.name
+        elseif place.kind == "talk" then title = "Habla con " .. place.name
+        elseif place.kind == "event" then
+            -- el nombre de los datos puede estar en inglés; el diario lo da en el idioma del juego
+            title = task.live and task.live.text ~= "" and task.live.text or "Completa " .. Quoted(task.quest)
+        elseif place.kind == "object" then title = "Busca: " .. place.name
+        else title = place.name end
+        local live = task.live and ColorObjective(task.live, ON_PARCHMENT)
+        local detail = AllObjectives(task.quest, ON_PARCHMENT) or short or ns.Objectives(task.quest)[1]
+        return title, live or short, "Para " .. Quoted(task.quest) .. "." .. (detail and "\n" .. detail or "")
+    end
+    local give, take = {}, {}
+    for _, other in ipairs(step.tasks) do
+        local list = other.kind == "turnin" and give or take
+        list[#list + 1] = Quoted(other.quest)
+    end
+    local text = #give > 0 and "Entrega " .. Join(give) .. "." or ""
+    if #take > 0 then
+        local verb = task.who and task.who.kind == "item" and "Empieza " or "Coge "
+        text = (text ~= "" and text .. " " or "") .. verb .. Join(take) .. "."
+    end
+    return WhoTitle(task.who), nil, text
+end
+
+-- Junta en un solo paso lo que se hace seguido con el mismo personaje
+local function BuildSteps(list)
+    steps = {}
+    for _, task in ipairs(list) do
+        local last = steps[#steps]
+        local talk = (task.kind == "take" or task.kind == "turnin") and task.who and task.who.kind ~= "item"
+        if talk and last and last.talk and last.section == task.section
+            and last.who.name == task.who.name and last.who.kind == task.who.kind then
+            last.tasks[#last.tasks + 1] = task
+            last.elite = last.elite or task.elite
+        else
+            steps[#steps + 1] = { key = task.key, tasks = { task }, talk = talk, who = task.who, elite = task.elite,
+                                  section = task.section, spots = task.spots, points = task.points }
+        end
+    end
+    for _, step in ipairs(steps) do step.title, step.sub, step.detail = Describe(step) end
+end
+
+-- Metros hasta el paso o, si está en otra zona, su nombre
+local function WhereText(step, continent, x, y, map)
+    local spot, distance = Route.Nearest(step.points, continent, x, y)
+    if not spot then return "" end
+    if distance and spot.map == map then return Arrow.DistanceText(distance) end
+    return ns.MapName(spot.map) or spot.zone or ""
+end
+
+---------------------------------------------------------------------
+-- Pasos hechos
+---------------------------------------------------------------------
+-- Se guardan para que el recuento siga tras un /reload
+local function History()
+    local saved = DB().floatDone
+    if type(saved) ~= "table" or saved.dungeon ~= DB().floatDungeon or type(saved.list) ~= "table" then
+        saved = { dungeon = DB().floatDungeon, list = {} }
+        DB().floatDone = saved
+    end
+    return saved.list
+end
+
+local function WasDone(task)
+    if task.kind == "enter" then return ns.CurrentDungeon() == DB().floatDungeon end
+    local state = ns.State(task.quest)
+    if state == "done" then return true end
+    return task.kind ~= "turnin" and (state == "ready" or state == "active")
+end
+
+-- Compara con los pasos de antes: los que ya no están, porque se han hecho, pasan al recuento
+local function UpdateHistory(old, new)
+    local list = History()
+    for i = #list, 1, -1 do -- si se abandona una misión, sus pasos vuelven a estar pendientes
+        if new.tasks[list[i].key] then table.remove(list, i) end
+    end
+    if not old or old.id ~= new.id then return end
+    for _, step in ipairs(steps) do
+        for _, task in ipairs(step.tasks) do
+            if not new.tasks[task.key] and WasDone(task) then
+                local title = step.title
+                if task.kind == "take" then title = "Cogida " .. Quoted(task.quest)
+                elseif task.kind == "turnin" then title = "Entregada " .. Quoted(task.quest) end
+                list[#list + 1] = { key = task.key, title = title }
             end
         end
     end
-    if item.kind == "take" then AddSources(ns.Starters(item.id)) return spots end
-    if item.kind == "turnin" then AddSources(ns.Finishers(item.id)) return spots end
-
-    -- sin objetivos en el diario, solo hay que hablar o llevar algo
-    if #ns.ObjectiveList(item.id) == 0 and #ns.WorkPlaces(item.id) == 0 then
-        AddSources(ns.Finishers(item.id))
-        return spots
-    end
-    -- solo lo que falta: ni objetivos ya hechos ni quien la recoge, aunque se quede sin sitio al que ir
-    for _, place in ipairs(ns.PlacesLeft(item.id)) do
-        for _, spot in ipairs(place.spots) do spots[#spots + 1] = spot end
-    end
-    return spots
-end
-
--- Elige el sitio más cercano de cada una y las ordena de cerca a lejos: primero todas las normales y al
--- final las de élite. En cada grupo, las de otro continente o sin coordenadas van las últimas, en el
--- orden de la primera columna. Si no se sabe dónde estás, solo se separan las de élite.
-local function SortByDistance()
-    local continent, px, py = PlayerPos()
-    for _, item in ipairs(current) do
-        if continent or not item.spot then item.spot, item.distance = item.spots[1], nil end
-        if continent then
-            local best
-            item.near = {}
-            for _, spot in ipairs(item.spots) do
-                if spot.continent == nil then
-                    local c, x, y = WorldPos(spot.map, spot.x / 100, spot.y / 100)
-                    spot.continent, spot.wx, spot.wy = c or false, x, y
-                end
-                if spot.continent == continent then
-                    local d = (spot.wx - px) ^ 2 + (spot.wy - py) ^ 2
-                    if not best or d < best then best, item.spot = d, spot end
-                    local place = spot.place or 0
-                    local meters = math.sqrt(d)
-                    if meters < (item.near[place] or math.huge) then item.near[place] = meters end
-                end
-            end
-            item.distance = best and math.sqrt(best)
-        end
-    end
-    table.sort(current, function(a, b)
-        if a.elite ~= b.elite then return not a.elite end
-        local da, db = a.distance or math.huge, b.distance or math.huge
-        if da ~= db then return da < db end
-        return a.order < b.order
-    end)
-end
-
-local function DistanceText(distance)
-    if not distance then return "" end
-    if distance >= 1000 then return (("%.1f km"):format(distance / 1000):gsub("%.", ",")) end
-    return ("%d m"):format(math.floor(distance / 10 + 0.5) * 10)
 end
 
 ---------------------------------------------------------------------
@@ -130,144 +198,311 @@ local function Place()
     end
 end
 
-local function DoneCount(id)
-    local n = 0
-    for _, objective in ipairs(ns.ObjectiveList(id)) do
-        if objective.part >= 1 then n = n + 1 end
+-- Clave de lo primero que ya se puede hacer en ese paso, o nil
+local function FreeKey(step)
+    for _, task in ipairs(step.tasks) do
+        if Route.IsFree(data, task) then return task.key end
     end
-    return n
 end
 
--- auto: la marca el addon, no un clic
-local function GoTo(item, auto)
-    if not item.spot then
-        Print("no constan las coordenadas de «" .. ns.Title(item.id) .. "». " .. item.text)
+local function CanChoose(step)
+    return (step.section == "before" or step.section == "after") and step.key ~= "enter" and FreeKey(step) ~= nil
+end
+
+local function ShowTooltip(owner, step)
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetText(step.title)
+    if step.elite then GameTooltip:AddLine("Misión de élite: mejor en grupo.", 1, 0.35, 0.25) end
+    local task = step.tasks[1]
+    if task.kind == "work" then
+        GameTooltip:AddLine("Para " .. Quoted(task.quest), 1, 1, 1, true)
+        GameTooltip:AddLine(AllObjectives(task.quest, ON_DARK) or ns.Objectives(task.quest)[1] or "", 1, 1, 1, true)
+    else
+        GameTooltip:AddLine(step.detail, 1, 1, 1, true)
+    end
+    local spot = Route.Nearest(step.points, Route.Player())
+    if spot then
+        GameTooltip:AddLine(("%s%s (%.1f, %.1f)"):format(spot.name and spot.name .. ", " or "",
+            spot.zone or ns.MapName(spot.map) or "zona desconocida", spot.x, spot.y), 1, 0.82, 0, true)
+    end
+    local now = step == steps[1]
+    GameTooltip:AddLine(now and (chosen and "Clic: volver al orden recomendado" or "Es el paso actual")
+        or CanChoose(step) and "Clic: ir antes a este" or "Todavía no: antes hay otros pasos", 0.6, 0.6, 0.6)
+    if spot then GameTooltip:AddLine("Clic derecho: marcarlo en Zygor, TomTom o el mapa", 0.6, 0.6, 0.6) end
+    GameTooltip:Show()
+end
+
+local function OnRowClick(row, button)
+    local step = row.step
+    if button == "RightButton" then
+        local spot = Route.Nearest(step.points, Route.Player())
+        if spot then ns.MarkSpot(spot, step.title) else Print("no constan las coordenadas de este paso: " .. step.title .. ".") end
         return
     end
-    target = { id = item.id, kind = item.kind, place = item.spot.place or 0, done = DoneCount(item.id), spot = item.spot,
-               title = ns.Title(item.id) .. (item.spot.name and ": " .. item.spot.name or "") }
-    following, manual = true, not auto and item ~= current[1]
-    DB().floatFollow = true
-    target.way = ns.MarkSpot(target.spot, target.title, auto)
-    Draw() -- sin reordenar, para que no se mueva bajo el cursor
-end
-
--- Cambia de destino si hay otra acción más cercana (otra misión u otro objetivo de la misma) o si la que
--- seguías ya no está pendiente. Si la elegiste tú, solo se mueve entre los objetivos de esa misión.
-local advancing = false -- hay un paso recién terminado a la espera de recalcular (ver Advance)
-local followFrom = 0    -- al entrar en el juego se espera a que el diario esté cargado
-
--- Ni en vuelo, ni muerto (Zygor lleva al cuerpo), ni mientras se carga el diario
-local function CanFollow()
-    return following and not advancing and GetTime() >= followFrom
-        and not (UnitOnTaxi and UnitOnTaxi("player")) and not UnitIsDeadOrGhost("player")
-end
-
--- Zygor puede quitar la marca por su cuenta: si la que seguías continúa pendiente, se vuelve a poner
-local function KeepMark()
-    if not (target and target.spot and CanFollow() and ns.MarkLost(target.way, target.spot)) then return end
-    for _, item in ipairs(current) do
-        if item.id == target.id and item.kind == target.kind then
-            target.way = ns.MarkSpot(target.spot, target.title, true)
-            return
-        end
+    if step == steps[1] then
+        if not chosen then return end
+        chosen = nil
+    elseif CanChoose(step) then
+        chosen = FreeKey(step)
+    else
+        Print("ese paso todavía no: antes hay otros.")
+        return
     end
-end
-
-local function Follow()
-    if not CanFollow() then return end
-    local now, best
-    for _, item in ipairs(current) do
-        if target and item.id == target.id and item.kind == target.kind then now = item end
-        if not best and item.spot then best = item end
-    end
-    local chosen = manual and now ~= nil and now.spot ~= nil -- si ya no consta adónde ir, a por la más cercana
-    if chosen then best = now end
-    if not (best and best.spot) then return end
-    if now then
-        if best == now and (best.spot.place or 0) == target.place then return end
-        if now.elite and not best.elite then
-            if best.near then GoTo(best, true) end -- una normal tiene prioridad, esté donde esté
-            return
-        end
-        if not best.distance then return end -- no se sabe dónde estás o está en otro continente
-        local distance = now.near and now.near[target.place] or math.huge
-        if best.distance + SWITCH_MARGIN >= distance then return end
-    end
-    GoTo(best, true)
-    manual = chosen
-end
-
-local CLICK_TEXT = { take = "Clic para ir a quien la da", work = "Clic para ir al sitio más cercano", turnin = "Clic para ir a entregarla" }
-
--- Del rojo al verde, pasando por el ámbar, según lo que lleves del objetivo.
--- Tonos oscuros para el pergamino y claros para la ventana de ayuda.
-local ON_PARCHMENT = { { 0.68, 0.08, 0.04 }, { 0.62, 0.38, 0 }, { 0.08, 0.42, 0.10 } }
-local ON_DARK = { { 1, 0.30, 0.25 }, { 1, 0.80, 0.20 }, { 0.35, 0.95, 0.35 } }
-
-local function ColorObjective(objective, colors)
-    local from, to, t = colors[1], colors[2], objective.part * 2
-    if t > 1 then from, to, t = colors[2], colors[3], t - 1 end
-    local c = {}
-    for i = 1, 3 do c[i] = math.floor((from[i] + (to[i] - from[i]) * t) * 255 + 0.5) end
-    return ("|cff%02x%02x%02x%s|r"):format(c[1], c[2], c[3], objective.text)
-end
-
--- Lo que va bajo el título: en las de completar, todos los objetivos, uno por línea
-local function DetailText(item, colors)
-    local objectives = item.kind == "work" and ns.ObjectiveList(item.id) or {}
-    if #objectives == 0 then return item.text end
-    local parts = {}
-    for i, objective in ipairs(objectives) do parts[i] = ColorObjective(objective, colors) end
-    return table.concat(parts, "\n")
-end
-
-local function ShowTooltip(owner, item)
-    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    GameTooltip:SetText(ns.Title(item.id))
-    if item.elite then GameTooltip:AddLine("Misión de élite: mejor en grupo.", 1, 0.35, 0.25) end
-    GameTooltip:AddLine(DetailText(item, ON_DARK), 1, 1, 1, true)
-    local spot = item.spot
-    if spot then
-        local zone = spot.zone or ns.MapName(spot.map)
-        GameTooltip:AddLine((spot.name and spot.name .. ", " or "") .. ("%s (%.1f, %.1f)"):format(zone or "zona desconocida", spot.x, spot.y), 1, 0.82, 0, true)
-    end
-    GameTooltip:AddLine(spot and CLICK_TEXT[item.kind] or "No constan coordenadas", 0.6, 0.6, 0.6)
-    GameTooltip:Show()
+    Float.Solve(true)
 end
 
 local function GetRow(i)
     if rows[i] then return rows[i] end
     local b = CreateFrame("Button", nil, win.List)
-    b.Fill = Block(b, "BACKGROUND", PARCHMENT[1], PARCHMENT[2], PARCHMENT[3])
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b.Fill = Block(b, "BACKGROUND", 1, 1, 1)
     b.Fill:SetAllPoints()
     b.Side = Block(b, "BORDER", 1, 1, 1)
     b.Side:SetPoint("TOPLEFT")
     b.Side:SetPoint("BOTTOMLEFT")
-    b.Side:SetWidth(24)
-    b.Icon = b:CreateTexture(nil, "ARTWORK")
-    b.Icon:SetSize(18, 18)
-    b.Icon:SetPoint("CENTER", b.Side)
-    b.Title = Text(b, "GameFontNormal", nil, Style.COLORS.ink, 1)
-    b.Title:SetPoint("TOPLEFT", 30, -5)
-    b.Sub = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft, 1)
-    b.Sub:SetPoint("TOPLEFT", 30, -21)
+    b.Side:SetWidth(SIDE)
+    b.Number = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    b.Number:SetPoint("CENTER", b.Side)
+    b.Title = Text(b, "GameFontNormal", nil, Style.COLORS.ink)
+    b.Title:SetPoint("TOPLEFT", SIDE + 6, -5)
     b.Distance = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft, 1)
     b.Distance:SetPoint("TOPRIGHT", -6, -6)
-    b.Elite = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.red, 1)
-    b.Elite:SetPoint("TOPRIGHT", -6, -21)
-    b.Elite:SetText("ÉLITE")
-    b:SetScript("OnClick", function(self) GoTo(self.item) end)
+    b.Distance:SetJustifyH("RIGHT")
+    b.EliteBack = Block(b, "BORDER", RED[1], RED[2], RED[3])
+    b.EliteBack:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", 0, -3)
+    b.Elite = Text(b, "GameFontHighlightSmall")
+    b.Elite:SetPoint("LEFT", b.EliteBack, "LEFT", 5, 0)
+    b.Elite:SetText("ÉLITE: mejor en grupo")
+    b.Sub = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft)
+    b:SetScript("OnClick", OnRowClick)
     b:SetScript("OnEnter", function(self)
         self.Fill:SetVertexColor(PARCHMENT_HOVER[1], PARCHMENT_HOVER[2], PARCHMENT_HOVER[3])
-        ShowTooltip(self, self.item)
+        ShowTooltip(self, self.step)
     end)
     b:SetScript("OnLeave", function(self)
-        self.Fill:SetVertexColor(PARCHMENT[1], PARCHMENT[2], PARCHMENT[3])
+        self.Fill:SetVertexColor(self.color[1], self.color[2], self.color[3])
         GameTooltip:Hide()
     end)
     rows[i] = b
     return b
+end
+
+-- Actualiza solo los metros, sin recolocar nada
+local function UpdateDistances()
+    local continent, x, y = Route.Player()
+    local map = ns.PlayerMap()
+    for i, step in ipairs(steps) do
+        local b, text = rows[i], WhereText(step, continent, x, y, map)
+        if b and b.where ~= text then
+            b.where = text
+            b.Distance:SetText(text)
+        end
+    end
+end
+
+local function Busy() return (UnitOnTaxi and UnitOnTaxi("player")) or UnitIsDeadOrGhost("player") end
+
+-- Con /kqc marcar: pone el paso actual en Zygor (o TomTom, o el mapa) y lo repone si se pierde
+local function KeepMark()
+    local step = steps[1]
+    local leg = plan and step and planKey == step.key and plan.legs[1]
+    if leg and leg.spot and leg.spot.map then -- antes hay que ir al maestro de vuelo o al muelle
+        step = { key = step.key .. leg.text, title = leg.text, spots = { leg.spot } }
+    elseif step then
+        step = { key = step.key, title = step.title, spots = step.spots }
+    end
+    if not (step and DB().floatMark) or GetTime() < quietUntil or Busy() then return end
+    local continent, x, y = Route.Player()
+    local spot, distance = Route.Nearest(step.spots, continent, x, y)
+    if not spot then return end
+    local move = wayKey ~= step.key or not waySpot
+    if not move and distance and Route.Located(waySpot) == continent then
+        move = distance + MARK_MARGIN < math.sqrt((waySpot.wx - x) ^ 2 + (waySpot.wy - y) ^ 2)
+    end
+    if move then waySpot = spot end
+    if move or ns.MarkLost(way, waySpot) then
+        way, wayKey = ns.MarkSpot(waySpot, step.title, true), step.key
+    end
+end
+
+---------------------------------------------------------------------
+-- Cómo llegar
+---------------------------------------------------------------------
+local BIG = { fly = "En vuelo", boat = "En el barco", zeppelin = "En el zepelín", tram = "En el tranvía" }
+
+-- El tramo en el que estás y si ya vas montado
+local function CurrentLeg()
+    if UnitOnTaxi and UnitOnTaxi("player") then
+        local flight = Travel.CurrentFlight()
+        if flight then return flight, true end
+    end
+    if not plan then return nil end
+    if UnitOnTaxi and UnitOnTaxi("player") then
+        for _, leg in ipairs(plan.legs) do
+            if leg.kind == "fly" then return leg, true end
+        end
+    end
+    if riding then
+        local continent, x, y = Route.Player()
+        local dock = riding.dock
+        if continent ~= dock.continent or (dock.wx - x) ^ 2 + (dock.wy - y) ^ 2 > AT_DOCK ^ 2 then return riding.leg, true end
+    end
+    return plan.legs[1], false
+end
+
+local function UpdateArrow()
+    local step = steps[1]
+    if not step then Arrow.Set(nil) return end
+    local work = step.tasks[1].kind == "work"
+    local info = { key = step.key, title = step.title, elite = step.elite, spots = step.spots, many = work,
+                   within = data.within, note = work and step.sub or not work and step.detail or nil }
+    local leg, aboard = CurrentLeg()
+    if leg and leg.final then
+        info.guide = leg.guide
+    elseif leg then
+        local after = plan and plan.legs[2]
+        local flying = aboard and leg.kind == "fly"
+        info.key, info.title, info.many = step.key .. leg.text, leg.text, false
+        info.spots = (not aboard or flying) and leg.spot and { leg.spot } or {}
+        info.flight = flying
+        info.guide = not aboard and leg.guide or nil
+        info.near = 25 -- el maestro de vuelo o el barco no están justo en el punto de los datos
+        info.big = aboard and BIG[leg.kind] or "Piedra de hogar"
+        info.hint = "Para: " .. step.title
+        info.icon = leg.kind == "hearth" and Travel.HearthIcon() or nil
+        info.note = not aboard and leg.spot and after and after.text .. " (" .. Travel.TimeText(after.seconds) .. ")" or info.hint
+    end
+    Arrow.Set(info)
+end
+
+-- Los tramos del viaje, para el paso actual. nil si solo hay que andar.
+local function HowText()
+    if not plan then return nil end
+    -- sin sus vuelos, el viaje puede ser mucho peor de lo que podría: que se vea bien
+    local missing = Travel.MissingFlights(steps[1] and steps[1].points)
+    local blind = missing and "|cffa01a0aNo conozco tus vuelos de " .. missing
+        .. ": puede haber un camino mejor. Abre allí el mapa de un maestro de vuelo.|r" or nil
+    if #plan.legs < 2 then return blind end
+    local lines = { blind }
+    lines[#lines + 1] = ("|cff145c1aCómo llegar (%s):|r"):format(Travel.TimeText(plan.seconds))
+    for i, leg in ipairs(plan.legs) do
+        lines[#lines + 1] = ("%d. %s (%s)"):format(i, leg.text or "Ve hasta el sitio", Travel.TimeText(leg.seconds))
+    end
+    return table.concat(lines, "\n")
+end
+
+-- Para el mapa de vuelos: el tramo de vuelo que toca ahora y desde qué punto sale. Sin vuelo, nil.
+-- El segundo valor dice si el viaje ya está calculado.
+function Float.Flight()
+    if not (win and win:IsShown() and steps[1]) then return nil, false end
+    local ready = plan ~= nil and planKey == steps[1].key and plannedAt ~= nil and not Travel.Busy()
+    local first, second = plan and plan.legs[1], plan and plan.legs[2]
+    if ready and second and second.kind == "fly" then return second, ready, first.node end
+    return nil, ready
+end
+
+local function RequestPlan()
+    local step = steps[1]
+    if not step or data.within or Busy() or riding then return end
+    local continent, x, y = Route.Player()
+    if not continent then return end
+    plannedAt = { continent, x, y }
+    Travel.Plan(step.points, plan and planKey == step.key and plan.choice or nil, function(result)
+        if steps[1] ~= step and not (steps[1] and steps[1].key == step.key) then return end
+        if not (win and win:IsShown()) then return end
+        local before = HowText()
+        plan, planKey = result, step.key
+        if HowText() ~= before then Float.Draw() else UpdateArrow() end
+    end)
+end
+
+-- Lo llama Travel al despegar
+function Float.OnTakeOff()
+    if win and win:IsShown() then UpdateArrow() end
+end
+
+-- Repasa el viaje mientras te mueves, y se da cuenta de cuándo subes a un barco y cuándo bajas
+local wasFlying = false
+
+local function CheckPlan()
+    local step = steps[1]
+    if not step then return end
+    local flying = UnitOnTaxi and UnitOnTaxi("player") or false
+    if flying ~= wasFlying then
+        wasFlying = flying
+        UpdateArrow()
+        if not flying then plannedAt = nil end
+    end
+    if flying then return end
+    local continent, x, y = Route.Player()
+    if riding then
+        local goal, dock = riding.leg.spot, riding.dock
+        local arrived = continent == goal.continent and (goal.wx - x) ^ 2 + (goal.wy - y) ^ 2 < 150 ^ 2
+        local waiting = continent == dock.continent and (dock.wx - x) ^ 2 + (dock.wy - y) ^ 2 < AT_DOCK ^ 2
+        local speed = GetUnitSpeed and GetUnitSpeed("player")
+        if issecretvalue and issecretvalue(speed) then speed = 0 end
+        local left = continent and not waiting and (speed or 0) > 0 and Travel.OnLand(continent, x, y) -- te has ido andando
+        if waiting then riding.limit = GetTime() + riding.leg.seconds * 2 + 120 end
+        if arrived or left or GetTime() > riding.limit or planKey ~= step.key then
+            riding, plannedAt = nil, nil
+        elseif waiting ~= riding.waiting then
+            riding.waiting = waiting
+            UpdateArrow()
+        end
+    elseif plan and continent then
+        local first, second = plan.legs[1], plan.legs[2]
+        if second and first.spot and second.kind ~= "fly" and BIG[second.kind] and first.spot.continent == continent
+            and (first.spot.wx - x) ^ 2 + (first.spot.wy - y) ^ 2 < AT_DOCK ^ 2 then
+            riding = { leg = second, dock = first.spot, limit = GetTime() + second.seconds * 2 + 120, waiting = true }
+        end
+    end
+    if riding or Travel.Busy() or not continent then return end
+    if not plannedAt or plannedAt[1] ~= continent
+        or (plannedAt[2] - x) ^ 2 + (plannedAt[3] - y) ^ 2 > PLAN_MOVED ^ 2 then RequestPlan() end
+end
+
+-- Se ha aprendido un vuelo: cambia el viaje y puede que el orden
+function Float.Replan()
+    if not (win and win:IsShown() and data) then return end
+    plannedAt = nil
+    if plan then plan.choice = nil end -- se elige de nuevo, sin apego a lo anterior
+    Float.Refresh()
+    if data then Float.Solve() end
+end
+
+-- ¿Te has movido lo bastante como para repasar el orden?
+local function ShouldRethink()
+    if not (data and #data.before > 1 and solvedAt) or Busy() then return false end
+    local continent, x, y = Route.Player()
+    if not continent then return false end
+    return solvedAt[1] ~= continent or (solvedAt[2] - x) ^ 2 + (solvedAt[3] - y) ^ 2 > RETHINK_MOVED ^ 2
+end
+
+local TICKED = "|TInterface\\RaidFrame\\ReadyCheck-Ready:13:13|t "
+local UNTICKED = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:13:13|t "
+
+-- Cuántas de las que hay que llevar aceptadas ya tienes, con las mismas cuentas que la pantalla de Mazmorras
+local function UpdateQuests(id)
+    local plan, list = id and ns.Prepare(id), {}
+    win.Quests:SetShown(plan ~= nil)
+    if not plan then return end
+    for _, want in ipairs({ true, false }) do -- primero las que llevas, igual que los cuadros
+        for _, item in ipairs(plan.accept) do
+            local have = item.state == "ready" or item.state == "active"
+            if have == want then list[#list + 1] = { id = item.entry.id, have = have } end
+        end
+    end
+    win.Quests.list = list
+    -- todos los cuadros en verde: ya se puede entrar
+    local all = plan.total > 0 and plan.have == plan.total
+    win.Quests.Text:SetText(all and (plan.total == 1 and "|cff6fe06fPuedes entrar: llevas la única misión|r"
+        or "|cff6fe06fPuedes entrar: llevas las %d misiones|r"):format(plan.total)
+        or plan.total > 0 and ("Misiones para entrar: llevas %d de %d"):format(plan.have, plan.total)
+        or "No te queda ninguna que llevar aceptada")
+    win.Quests.Bar:SetShown(plan.total > 0)
+    win.Quests.Bar:Paint(plan.total, function(i)
+        return i <= plan.have and { 0.50, 0.86, 0.35 } or { 0.05, 0.03, 0.02, 0.85 }
+    end)
 end
 
 local function Create()
@@ -291,8 +526,35 @@ local function Create()
     Style.Wood(win)
     win.Name = Text(win, "GameFontNormal", WIDTH - 44, nil, 1)
     win.Name:SetPoint("TOPLEFT", 11, -9)
+    win.Step = Text(win, "GameFontHighlightSmall", WIDTH - 22, nil, 1)
+    win.Step:SetPoint("TOPLEFT", 11, -57)
+    win.Bar = Style.Bar(win, WIDTH - 22, 6)
+    win.Bar:SetPoint("TOPLEFT", 11, -73)
     win.Count = Text(win, "GameFontHighlightSmall", WIDTH - 22, nil, 2)
-    win.Count:SetPoint("TOPLEFT", 11, -25)
+    win.Count:SetPoint("TOPLEFT", 11, -84)
+    -- misiones que hay que llevar aceptadas: un cuadro por misión, como en la pantalla de Mazmorras
+    win.Quests = CreateFrame("Frame", nil, win)
+    win.Quests:SetPoint("TOPLEFT", 11, -25)
+    win.Quests:SetSize(WIDTH - 22, 28)
+    win.Quests:EnableMouse(true)
+    win.Quests:RegisterForDrag("LeftButton")
+    win.Quests:SetScript("OnDragStart", function() win:GetScript("OnDragStart")(win) end)
+    win.Quests:SetScript("OnDragStop", function() win:GetScript("OnDragStop")(win) end)
+    win.Quests.Text = Text(win.Quests, "GameFontHighlightSmall", WIDTH - 22, nil, 1)
+    win.Quests.Text:SetPoint("TOPLEFT")
+    win.Quests.Bar = Style.Bar(win.Quests, WIDTH - 22, 9)
+    win.Quests.Bar:SetPoint("TOPLEFT", 0, -15)
+    win.Quests:SetScript("OnEnter", function(self)
+        if not self.list or #self.list == 0 then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Misiones que debes llevar aceptadas")
+        for _, quest in ipairs(self.list) do
+            local c = quest.have and 1 or 0.5
+            GameTooltip:AddLine((quest.have and TICKED or UNTICKED) .. ns.Title(quest.id), quest.have and 0.66 or c, c, quest.have and 0.54 or c)
+        end
+        GameTooltip:Show()
+    end)
+    win.Quests:SetScript("OnLeave", function() GameTooltip:Hide() end)
     local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -1, -1)
     close:SetScript("OnClick", function() Float.Hide() end)
@@ -301,18 +563,73 @@ local function Create()
     win.Empty = Text(win, "GameFontHighlightSmall", WIDTH - 24)
     win.Empty:SetPoint("TOPLEFT", 11, -HEAD_H - 2)
     win.Note = Text(win, "GameFontHighlightSmall", WIDTH - 24)
-    local elapsed = 0
+    -- tirador del borde de abajo, para elegir el alto
+    local grip = CreateFrame("Button", nil, win)
+    win.Grip = grip
+    grip:SetPoint("BOTTOMLEFT", 2, 1)
+    grip:SetPoint("BOTTOMRIGHT", -2, 1)
+    grip:SetHeight(9)
+    grip:SetFrameLevel(win:GetFrameLevel() + 10)
+    grip.Line = Block(grip, "OVERLAY", 0.79, 0.64, 0.33, 0.7)
+    grip.Line:SetPoint("CENTER")
+    grip.Line:SetSize(46, 3)
+    local startY, startH, room
+    local function Drag()
+        local _, y = GetCursorPosition()
+        local height = startH + (startY - y) / win:GetEffectiveScale()
+        DB().floatHeight = math.max(math.min(height, startH + room), MIN_LIST_H)
+        Float.Fit()
+    end
+    local function Stop(self)
+        self:SetScript("OnUpdate", nil)
+        self.Line:SetAlpha(0.7)
+    end
+    grip:SetScript("OnMouseDown", function(self, button)
+        if button ~= "LeftButton" then return end
+        local _, y = GetCursorPosition()
+        startY, startH = y, win.Scroll:GetHeight()
+        room = math.max(win:GetBottom() or 0, 0) -- hasta el borde de la pantalla
+        GameTooltip:Hide()
+        self:SetScript("OnUpdate", Drag)
+    end)
+    grip:SetScript("OnMouseUp", Stop)
+    grip:SetScript("OnHide", Stop)
+    grip:SetScript("OnDoubleClick", function(self)
+        Stop(self)
+        DB().floatHeight = nil
+        Float.Fit()
+    end)
+    grip:SetScript("OnEnter", function(self)
+        self.Line:SetAlpha(1)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+        GameTooltip:SetText("Arrastra para cambiar el alto")
+        GameTooltip:AddLine("Doble clic: alto de serie", 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    grip:SetScript("OnLeave", function(self)
+        if not self:GetScript("OnUpdate") then self.Line:SetAlpha(0.7) end
+        GameTooltip:Hide()
+    end)
+    local tick, mark, rethink, travel = 0, 0, 0, 0
     win:SetScript("OnUpdate", function(self, dt)
-        elapsed = elapsed + dt
-        if elapsed < SORT_EVERY then return end
-        elapsed = 0
-        if #current == 0 then return end
-        KeepMark()
-        -- con el ratón encima no se reordena: podrías pulsar otra sin querer
-        if self:IsMouseOver() then return end
-        SortByDistance()
-        Draw()
-        Follow()
+        tick, mark, rethink, travel = tick + dt, mark + dt, rethink + dt, travel + dt
+        if #steps == 0 or tick < TICK then return end
+        tick = 0
+        UpdateDistances()
+        local flying = UnitOnTaxi and UnitOnTaxi("player") or false
+        if travel >= (riding and 1 or PLAN_EVERY) or not plannedAt or flying ~= wasFlying then
+            travel = 0
+            CheckPlan()
+        end
+        if mark >= MARK_EVERY then
+            mark = 0
+            KeepMark()
+        end
+        -- con el ratón encima no se reordena: podrías pulsar otro sin querer
+        if rethink >= RETHINK_EVERY and not self:IsMouseOver() then
+            rethink = 0
+            if ShouldRethink() then Float.Solve() end
+        end
     end)
     Place()
 end
@@ -330,8 +647,17 @@ local function SetContentHeight(used)
 end
 
 local function ShowMessage(text)
-    current = {}
-    for _, b in ipairs(rows) do b:Hide() end
+    steps, order, data = {}, {}, nil
+    Route.Cancel()
+    plan, planKey, plannedAt, riding = nil, nil, nil, nil
+    Travel.Cancel()
+    Arrow.Set(nil)
+    for _, pool in ipairs({ rows, heads }) do
+        for _, piece in ipairs(pool) do piece:Hide() end
+    end
+    win.Step:SetText("")
+    win.Bar:Hide()
+    win.Grip:Hide() -- sin lista no hay nada que estirar
     win.Scroll:Hide()
     win.Empty:SetText(text)
     win.Empty:Show()
@@ -397,105 +723,216 @@ end
 ---------------------------------------------------------------------
 -- Contenido
 ---------------------------------------------------------------------
-function Float.Refresh()
-    if not (win and win:IsShown()) then return end
-    win.Name:SetText("Antes de entrar")
-    win.Count:SetText("")
-    note = nil
-    if ns.error or not ns.ready then
-        ShowMessage(ns.error or ("Preparando la lista de misiones… %d %%"):format(ns.progress * 100))
-        return
-    end
-    ns.StartRelated() -- algunas son de otras zonas; al encontrarlas se vuelve a pintar
-    local id = DB().floatDungeon
-    local dungeon = ns.Dungeon(id)
-    if not dungeon then
-        ShowMessage(ns.dungeonError or "Elige una mazmorra en la ventana principal y pulsa «Lista flotante».")
-        return
-    end
-    ns.ClearCache()
-    local list, waiting = ns.View.Doable(id)
-    note = LevelNote(id)
-    local n, completed = { take = 0, work = 0, turnin = 0 }, false
-    for i, item in ipairs(list) do
-        item.order, item.spots = i, SpotsFor(item)
-        n[item.kind] = n[item.kind] + 1
-        -- de la que estabas haciendo has terminado un objetivo o ya está para entregar: lo que
-        -- queda puede estar lejos, así que toca volver a elegir lo más cercano
-        if target and target.kind == "work" and target.id == item.id then
-            local done = DoneCount(item.id)
-            if item.kind == "turnin" or done > target.done then completed = true end
-            target.done = math.min(target.done, done) -- por si pierdes algo que ya tenías
+local SECTIONS = { before = "Fuera", inside = "Dentro", after = "Al salir", again = "Dentro, en otra visita" }
+
+local function WaitingText(n) return n > 0 and "|cffff9933No disponibles por ahora: " .. n .. "|r" or "" end
+
+-- Cuántas misiones se pueden coger, completar o entregar ahora mismo
+local function CountText()
+    local n, seen = { take = 0, work = 0, turnin = 0 }, {}
+    for _, task in pairs(data.tasks) do
+        local key = task.kind .. (task.quest or "")
+        if n[task.kind] and not seen[key] and Route.IsFree(data, task) then
+            seen[key], n[task.kind] = true, n[task.kind] + 1
         end
     end
-    win.Name:SetText(dungeon.name)
     local parts = {}
     for _, info in ipairs({ { "take", "coger" }, { "work", "completar" }, { "turnin", "entregar" } }) do
         if n[info[1]] > 0 then parts[#parts + 1] = info[2] .. " " .. n[info[1]] end
     end
-    local later = "|cffff9933No disponibles por ahora: " .. waiting .. "|r"
-    win.Count:SetText("Puedes: " .. table.concat(parts, ", ") .. "\n" .. later)
-    if #list == 0 then
-        win.Count:SetText(waiting > 0 and later or "")
-        ShowMessage(EmptyText(id))
-        return
-    end
-    current = list
-    SortByDistance()
-    Draw()
-    if completed then StartAdvance() else Follow() end
+    local text, later = #parts > 0 and "Puedes: " .. table.concat(parts, ", ") or "", WaitingText(data.waiting)
+    return text ~= "" and later ~= "" and text .. "\n" .. later or text .. later
 end
 
-Draw = function()
-    local list = current
-    win.Empty:Hide()
-    win.Scroll:Show()
-    for i, item in ipairs(list) do
-        local b = GetRow(i)
-        b.item = item
-        b.Icon:SetTexture(item.icon)
-        b.Elite:SetShown(item.elite)
-        b.Distance:SetText(DistanceText(item.distance))
-        b.Title:SetText(ns.Title(item.id))
-        if b.Sub.SetMaxLines then b.Sub:SetMaxLines(item.kind == "work" and 0 or 1) end -- 0: sin límite
-        b.Sub:SetText(DetailText(item, ON_PARCHMENT))
-        local side = target and item.id == target.id and item.kind == target.kind and GREEN or BACK -- en verde, a la que vas
-        b.Side:SetVertexColor(side[1], side[2], side[3], 1)
-        b:Show()
-    end
-    for i = #list + 1, #rows do rows[i]:Hide() end
-    -- cada fila es tan alta como sus objetivos; devuelve el alto de todas
-    local function Layout(width)
-        local y = 0
-        for i = 1, #list do
-            local b = rows[i]
-            b.Title:SetWidth(width - 42 - b.Distance:GetStringWidth())
-            b.Sub:SetWidth(width - 36 - (list[i].elite and b.Elite:GetStringWidth() + 6 or 0))
-            local height = math.max(ROW_H, 21 + b.Sub:GetStringHeight() + 6)
-            b:SetSize(width, height)
-            b:ClearAllPoints()
-            b:SetPoint("TOPLEFT", 0, -y)
-            y = y + height + GAP
+-- Coloca los títulos de cada parte y las filas, cada una tan alta como su texto.
+-- Devuelve el alto de todo.
+local function Layout(width)
+    local top, headCount, section = 0, 0, nil
+    for i, step in ipairs(steps) do
+        local b = rows[i]
+        if step.section ~= section then
+            section, headCount = step.section, headCount + 1
+            local head = heads[headCount]
+            if not head then
+                head = Text(win.List, "GameFontNormal", nil, nil, 1)
+                heads[headCount] = head
+            end
+            head:SetText(SECTIONS[section] or "")
+            head:ClearAllPoints()
+            head:SetPoint("TOPLEFT", 2, -top - 3)
+            head:Show()
+            top = top + 20
         end
-        return y - GAP
+        b.Distance:SetWidth(0)
+        -- hueco mínimo para los metros: así el título no baila mientras andas
+        local room = math.min(math.max(b.Distance:GetStringWidth() + 2, 46), 100)
+        b.Distance:SetWidth(room)
+        b.Title:SetWidth(width - SIDE - 18 - room)
+        local height = 5 + b.Title:GetStringHeight()
+        if step.elite then
+            b.EliteBack:SetSize(b.Elite:GetStringWidth() + 10, 15)
+            height = height + 18
+        end
+        local sub = b.Sub:GetText()
+        if sub and sub ~= "" then
+            b.Sub:SetWidth(width - SIDE - 12)
+            b.Sub:ClearAllPoints()
+            b.Sub:SetPoint("TOPLEFT", SIDE + 6, -height - 3)
+            height = height + 3 + b.Sub:GetStringHeight()
+        end
+        height = height + 6
+        b:SetSize(width, height)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", 0, -top)
+        top = top + height + GAP
     end
+    for i = headCount + 1, #heads do heads[i]:Hide() end
+    return math.max(top - GAP, 1)
+end
+
+-- Reparte la lista en el alto elegido; lo que no quepa se ve con la rueda
+local function Fit()
+    local limit = DB().floatHeight or MAX_LIST_H
     local width = WIDTH - 2 * PAD
-    local total = Layout(width)
-    if total > MAX_LIST_H then -- no cabe: se estrecha para dejar sitio a la barra
+    local height = Layout(width)
+    if height > limit then -- no cabe: se estrecha para dejar sitio a la barra
         width = width - BAR_W
-        total = Layout(width)
+        height = Layout(width)
     else
         win.Scroll:SetVerticalScroll(0)
     end
-    local shown = math.min(total, MAX_LIST_H)
-    win.List:SetSize(width, total)
+    local shown = math.min(height, limit)
+    win.List:SetSize(width, height)
     win.Scroll:SetSize(width, shown)
     SetContentHeight(HEAD_H + shown)
+    win.Grip:Show()
+end
+Float.Fit = Fit
+
+local shownKey -- el paso que se enseñaba el primero
+
+local function Draw()
+    if steps[1] and planKey ~= steps[1].key then plan, planKey, plannedAt, riding = nil, nil, nil, nil end
+    local how = HowText()
+    win.Empty:Hide()
+    win.Scroll:Show()
+    win.Bar:Show()
+    local done = History()
+    local total = #done + #steps
+    win.Name:SetText(data.name)
+    win.Step:SetText(("Paso %d de %d"):format(#done + 1, total))
+    win.Bar:Paint(total, function(i)
+        return i <= #done and { 0.50, 0.86, 0.35 } or i == #done + 1 and { 1, 0.84, 0.42 } or { 0.05, 0.03, 0.02, 0.85 }
+    end)
+    win.Count:SetText(CountText())
+
+    local continent, x, y = Route.Player()
+    local map = ns.PlayerMap()
+    for i, step in ipairs(steps) do
+        local b, now = GetRow(i), i == 1
+        b.step = step
+        b.color = now and PARCHMENT or PARCHMENT_LATER
+        b.Fill:SetVertexColor(b.color[1], b.color[2], b.color[3])
+        local side = now and GREEN or step.elite and RED or BACK -- en verde, al que vas
+        b.Side:SetVertexColor(side[1], side[2], side[3], 1)
+        b.Number:SetText(#done + i)
+        b.Title:SetText(step.title)
+        if b.Title.SetMaxLines then b.Title:SetMaxLines(now and 2 or 1) end
+        b.where = WhereText(step, continent, x, y, map)
+        b.Distance:SetText(b.where)
+        b.EliteBack:SetShown(step.elite == true)
+        b.Elite:SetShown(step.elite == true)
+        b.Sub:SetText(now and step.detail .. (how and "\n" .. how or "") or step.sub or "")
+        b:Show()
+    end
+    for i = #steps + 1, #rows do rows[i]:Hide() end
+
+    Fit()
+    if shownKey ~= steps[1].key then -- otro paso: que se vea sin tener que subir
+        shownKey = steps[1].key
+        win.Scroll:SetVerticalScroll(0)
+    end
+    UpdateArrow()
+end
+Float.Draw = Draw
+
+local function Apply(list)
+    order = {}
+    for i, task in ipairs(list) do order[i] = task.key end
+    BuildSteps(list)
+    Draw()
+end
+
+-- Calcula la ruta. fresh: sin tener en cuenta el orden que se seguía
+function Float.Solve(fresh)
+    if not data then return end
+    local built = data
+    if chosen and not (built.tasks[chosen] and Route.IsFree(built, built.tasks[chosen])) then chosen = nil end
+    local continent, x, y = Route.Player()
+    solvedAt = continent and { continent, x, y } or nil
+    Route.Solve(built, chosen, not fresh and order or nil, function(list)
+        if data ~= built or not (win and win:IsShown()) then return end
+        Apply(list)
+        KeepMark()
+    end)
+end
+
+function Float.Refresh()
+    if not (win and win:IsShown()) then return end
+    local id = DB().floatDungeon
+    local dungeon = ns.ready and ns.Dungeon(id)
+    if ns.error or not dungeon then
+        note = nil
+        UpdateQuests(nil)
+        win.Name:SetText("Ruta de la mazmorra")
+        win.Count:SetText("")
+        ShowMessage(ns.error or not ns.ready and ("Preparando la lista de misiones… %d %%"):format(ns.progress * 100)
+            or ns.dungeonError or "Elige una mazmorra en la ventana principal y pulsa «Lista flotante».")
+        return
+    end
+    ns.StartRelated() -- algunas son de otras zonas; al encontrarlas se vuelve a pintar
+    ns.ClearCache()
+    local old, new = data, Route.Build(id)
+    UpdateHistory(old, new)
+    UpdateQuests(id)
+    note = LevelNote(id)
+    local missing = Travel.MissingFlights()
+    if missing then
+        note = "|cffffd100Abre el mapa de un maestro de vuelo con este personaje para que la ruta cuente con sus vuelos de " .. missing .. ".|r"
+            .. (note and "\n" .. note or "")
+    end
+    if new.count == 0 then
+        win.Name:SetText(dungeon.name)
+        win.Count:SetText(WaitingText(new.waiting))
+        ShowMessage(EmptyText(id))
+        return
+    end
+    -- mientras se calcula, sigue lo que había sin lo ya hecho: así la flecha no se queda sin destino
+    local same, kept = old ~= nil and old.within == new.within and #order == new.count, {}
+    for _, key in ipairs(order) do
+        local task, before = new.tasks[key], old and old.tasks[key]
+        if task and before then
+            task.section = before.section
+            kept[#kept + 1] = task
+        end
+    end
+    for key, task in pairs(new.tasks) do -- los mismos pasos, y ninguno ha cambiado de sitio ni de requisitos
+        local before = old and old.tasks[key]
+        same = same and before ~= nil and #before.after == #task.after and before.inside == task.inside
+            and #before.spots == #task.spots
+    end
+    data = new
+    if #kept > 0 then
+        Apply(kept)
+    elseif #steps == 0 then
+        win.Name:SetText(dungeon.name)
+        win.Count:SetText("Calculando la ruta…")
+    end
+    if not same then Float.Solve() end
 end
 
 local pending = false
-local ScheduleRefresh
-ScheduleRefresh = function()
+local function ScheduleRefresh()
     if pending or not (win and win:IsShown()) then return end
     pending = true
     C_Timer.After(0.5, function()
@@ -507,8 +944,16 @@ end
 
 function Float.IsShown(id) return DB().float == true and DB().floatDungeon == id end
 
+local function Forget()
+    chosen, way, wayKey, waySpot = nil, nil, nil, nil
+    steps, order, data = {}, {}, nil
+    plan, planKey, plannedAt, riding = nil, nil, nil, nil
+    Route.Cancel()
+    Travel.Cancel()
+end
+
 function Float.Show(id)
-    if DB().floatDungeon ~= id then target, following, DB().floatFollow = nil, false, false end
+    if DB().floatDungeon ~= id then Forget() end
     DB().float, DB().floatDungeon = true, id
     Create()
     win:Show()
@@ -519,7 +964,8 @@ end
 
 function Float.Hide()
     DB().float = false
-    target, following, DB().floatFollow = nil, false, false
+    Forget()
+    Arrow.Set(nil)
     if win then win:Hide() end
     ns.View.UpdateFloatButton()
 end
@@ -535,8 +981,20 @@ function Float.Command()
 end
 
 function Float.ResetPosition()
-    DB().floatPos = nil
-    if win then Place() end
+    DB().floatPos, DB().floatHeight = nil, nil
+    if win then
+        Place()
+        if #steps > 0 then Float.Fit() end
+    end
+end
+
+-- /kqc marcar
+function Float.ToggleMark()
+    DB().floatMark = not DB().floatMark
+    wayKey = nil
+    Print(DB().floatMark and "cada paso de la lista flotante se marcará también en Zygor, TomTom o el mapa."
+        or "la lista flotante ya no marca los pasos en Zygor, TomTom o el mapa. Puedes hacerlo con el clic derecho.")
+    if win and win:IsShown() then KeepMark() end
 end
 
 ---------------------------------------------------------------------
@@ -561,69 +1019,14 @@ function Float.ToggleSound()
 end
 
 ---------------------------------------------------------------------
--- Al terminar un paso, a por el siguiente
+-- Avisos y eventos
 ---------------------------------------------------------------------
-local ADVANCE_DELAY = 1 -- da tiempo a que el diario se actualice, y junta varias seguidas
-local finished = {} -- finished: misión -> paso recién hecho, por si el diario tarda
-
--- Marca la más cercana de las que quedan con coordenadas
-local function Advance()
-    local just = finished
-    finished, target = {}, nil
-    local ok, err = pcall(Float.Refresh)
-    advancing = false -- aunque falle: si no, dejaría de seguir para siempre
-    if not ok then geterrorhandler()(err) return end
-    if not (win and win:IsShown()) then return end
-    for _, item in ipairs(current) do
-        if item.spot and just[item.id] ~= item.kind then GoTo(item, true) return end
-    end
-end
-
-StartAdvance = function()
-    if advancing then return end
-    advancing = true
-    C_Timer.After(ADVANCE_DELAY, Advance)
-end
-
-local function InList(id)
-    for _, item in ipairs(current) do
-        if item.id == id then return true end
-    end
-    return false
-end
-
--- ¿Es de las que hay que coger fuera para esta mazmorra? Al entregar una, la siguiente de la cadena
--- se puede coger antes de que la lista se vuelva a pintar.
-local function IsWanted(id)
-    if InList(id) then return true end
-    ns.ClearCache()
-    local plan = ns.Prepare(DB().floatDungeon)
-    for _, items in ipairs({ plan.before, plan.accept, plan.outside, plan.carried }) do
-        for _, item in ipairs(items) do
-            if item.entry.id == id then return true end
-        end
-    end
-    return false
-end
-
 -- Según el cliente, el ID va en el primer dato o en el segundo
 local function OnAccepted(a, b)
     local id = b or a
-    if not IsWanted(id) then return end
-    if DB().floatSound then PlayPing() end
-    finished[id] = "take"
-    StartAdvance()
+    if data and id and data.tasks[id .. ":take"] and DB().floatSound then PlayPing() end
 end
 
-local function OnTurnedIn(id)
-    if not InList(id) then return end
-    finished[id] = "turnin"
-    StartAdvance()
-end
-
----------------------------------------------------------------------
--- Avisos y eventos
----------------------------------------------------------------------
 for _, name in ipairs({ "OnIndexProgress", "OnRelatedReady" }) do
     local previous = ns[name]
     ns[name] = function()
@@ -639,18 +1042,12 @@ for _, e in ipairs({ "PLAYER_LOGIN", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_T
     pcall(ev.RegisterEvent, ev, e) -- algunos eventos pueden no existir en este cliente
 end
 ev:SetScript("OnEvent", function(_, event, a, b)
-    if event == "PLAYER_ENTERING_WORLD" then followFrom = GetTime() + 5 end -- tras cada pantalla de carga
+    if event == "PLAYER_ENTERING_WORLD" then quietUntil = GetTime() + 5 end -- tras cada pantalla de carga
     if event == "PLAYER_LOGIN" then
-        if DB().float then
-            -- Zygor recupera el destino que tenía, quizá ya hecho: si lo llevaba la lista, sigue con lo más cercano
-            following, followFrom = DB().floatFollow == true, GetTime() + 5
-            Float.Show(DB().floatDungeon)
-        end
+        quietUntil = GetTime() + 5
+        if DB().float then Float.Show(DB().floatDungeon) end
     elseif ns.ready then
-        if win and win:IsShown() then
-            if event == "QUEST_ACCEPTED" then OnAccepted(a, b)
-            elseif event == "QUEST_TURNED_IN" then OnTurnedIn(a) end
-        end
+        if event == "QUEST_ACCEPTED" and win and win:IsShown() then OnAccepted(a, b) end
         ScheduleRefresh()
     end
 end)

@@ -348,6 +348,10 @@ local function Work(id, dungeon)
     return hit[1], hit[2], hit[3]
 end
 
+-- Para la ruta (Route.lua)
+ns.WorkIn = Work
+function ns.InsideArea(area) return area and inside[area] or nil end -- mazmorra a la que pertenece un área interior
+
 -- ¿Hay que entrar para dar por hecho este paso? Si también se puede fuera, no.
 local function NeedsEntry(id, state, dungeon)
     if state == "ready" then return EndsInside(id, dungeon) end

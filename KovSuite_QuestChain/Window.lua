@@ -6,7 +6,10 @@
 --   /kqc <texto>    busca una misión por nombre, ID o enlace del chat
 --   /kqc mazmorra <nombre>   abre una mazmorra o banda
 --   /kqc limpiar    abandona las misiones que no son de mazmorra ni llevan a una
---   /kqc flotante   abre o cierra la lista flotante con lo que puedes hacer ya fuera
+--   /kqc flotante   abre o cierra la lista flotante con la ruta de una mazmorra
+--   /kqc flecha     muestra u oculta la flecha de la lista flotante
+--   /kqc color      elige el color y la opacidad de la flecha (/kqc color normal los deja como al principio)
+--   /kqc marcar     marca también cada paso en Zygor, TomTom o el mapa
 --   /kqc sonido     activa o quita el sonido al coger una misión de la lista flotante
 --   /kqc escala <60-140>     tamaño de la ventana
 --   /kqc minimapa   muestra u oculta el botón de misiones del minimapa
@@ -1029,7 +1032,10 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         print("  /kqc <texto> - busca una misión por nombre, ID o enlace del chat")
         print("  /kqc mazmorra <nombre> - prepara una mazmorra o banda y enseña sus misiones")
         print("  /kqc limpiar - revisa el diario y abandona las misiones que no son de mazmorra ni llevan a una")
-        print("  /kqc flotante - abre o cierra la lista flotante con lo que puedes hacer ya fuera de la mazmorra")
+        print("  /kqc flotante - abre o cierra la lista flotante con la ruta de una mazmorra")
+        print("  /kqc flecha - muestra u oculta la flecha que lleva al paso actual")
+        print("  /kqc color - elige el color y la opacidad de la flecha; /kqc color normal los deja como al principio")
+        print("  /kqc marcar - marca también cada paso en Zygor, TomTom o el mapa")
         print("  /kqc sonido - activa o quita el sonido al coger una misión de la lista flotante")
         print("  /kqc minimapa - muestra u oculta el botón de misiones del minimapa")
         print("  /kqc minimapa mazmorras - muestra u oculta el botón de mazmorras")
@@ -1050,9 +1056,18 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         ns.Float.Command()
     elseif msg:lower() == "sonido" then
         ns.Float.ToggleSound()
+    elseif msg:lower() == "color" then
+        ns.Arrow.PickColor()
+    elseif msg:lower() == "color normal" then
+        ns.Arrow.ResetLook()
+    elseif msg:lower() == "flecha" then
+        ns.Arrow.Toggle()
+    elseif msg:lower() == "marcar" then
+        ns.Float.ToggleMark()
     elseif msg:lower() == "recolocar" then
         DB().pos = nil
         ns.Float.ResetPosition()
+        ns.Arrow.ResetPosition()
         if win then PlaceWindow() end
     elseif msg:lower():match("^escala") then
         local value = tonumber(msg:match("%d+"))

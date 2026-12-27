@@ -388,37 +388,6 @@ local function SplitColumns(plan)
     return { before = before, accept = accepted, inside = plan.inside }
 end
 
--- Para la lista flotante: lo que se puede hacer ya fuera, { id, kind, text, icon, elite }: lo de la primera
--- columna y las del diario que se completan o se entregan fuera.
--- kind: "take" (cogerla), "work" (completarla) o "turnin" (entregarla). Las de «Todavía no» y «Falta la cadena»
--- no van en la lista: solo se devuelve cuántas son.
-local DOABLE = { go = "take", doing = "work", active = "work", ready = "turnin" }
-
-function View.Doable(id)
-    local list, waiting, plan = {}, 0, ns.Prepare(id)
-    local items = SplitColumns(plan).before
-    for _, item in ipairs(plan.carried) do
-        local place = not item.title and ns.QuestPlace(item.entry.id, id)
-        if place and place.phase == "outside" then items[#items + 1] = item end
-    end
-    for _, item in ipairs(items) do
-        local questID = item.entry.id
-        local _, tag = Describe("before", item)
-        local kind, text, icon = DOABLE[tag], nil, nil
-        if kind == "take" then
-            text, icon = GiverText(questID), "Interface\\GossipFrame\\AvailableQuestIcon"
-        elseif kind == "turnin" then
-            text, icon = GiverText(questID, "to"), "Interface\\GossipFrame\\ActiveQuestIcon"
-        elseif kind == "work" then
-            text = ns.Objectives(questID)[1] or "Complétala: mira su texto en el diario."
-            icon = QuestIcon(questID)
-        end
-        if kind then list[#list + 1] = { id = questID, kind = kind, text = text, icon = icon, elite = ns.IsElite(questID) }
-        else waiting = waiting + 1 end
-    end
-    return list, waiting
-end
-
 local function RenderColumn(column, items, complete)
     local y = 0
     for i, item in ipairs(items) do
