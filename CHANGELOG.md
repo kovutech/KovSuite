@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Sin publicar]
+- KovSuite_Core: el aviso de un addon desactivado decía «no se ha podido cargar». Ahora dice «está desactivado».
 - KovSuite_Disenchant: ya no trabaja mientras Auctionator u otro addon escanea la subasta entera. Releía toda la lista con cada página que llegaba, cada vez más despacio. Ahora espera a que termine y lee los precios una sola vez, poco a poco. La búsqueda automática y la consulta de tus ventas también esperan: antes «Auto» podía cortar un escaneo largo.
 - KovSuite_QuestChain: «Encuentra las gemas» (Uldaman) ya no sale como que hay que entregarla dentro. El cuenco de visión aparece donde estés al usar la ampolla de Talvash, y ahora la lista lo dice así.
 - KovSuite_QuestChain: en la lista flotante, los pasos de una misión que aún no has cogido dicen de cuál son y que sin llevarla no cuentan.
