@@ -49,7 +49,7 @@ local function Create(info)
     border:SetSize(53, 53)
     border:SetPoint("TOPLEFT")
 
-    b:SetScript("OnClick", function() info.onClick() end)
+    b:SetScript("OnClick", function(self) info.onClick(self) end)
     b:SetScript("OnDragStart", function(self)
         GameTooltip:Hide()
         self:SetScript("OnUpdate", FollowCursor)
@@ -59,7 +59,7 @@ local function Create(info)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(info.title)
         GameTooltip:AddLine(info.text, 1, 1, 1, true)
-        GameTooltip:AddLine("Clic: abrir o cerrar", 0.6, 0.6, 0.6)
+        GameTooltip:AddLine("Clic: " .. (info.click or "abrir o cerrar"), 0.6, 0.6, 0.6)
         GameTooltip:AddLine("Arrastrar: mover el botón", 0.6, 0.6, 0.6)
         GameTooltip:Show()
     end)
@@ -69,11 +69,20 @@ end
 
 -- Muestra u oculta el botón según la configuración; lo crea la primera vez.
 -- info: name (debe terminar en "MinimapButton", para los addons que agrupan estos botones),
--- icon, title, text, onClick, db (función que da la configuración) y las claves show y angle.
+-- icon, title, text, onClick(botón), db (función que da la configuración) y las claves show y angle.
+-- click: qué hace el clic, para el tooltip (de serie, «abrir o cerrar»).
 function KovSuite:UpdateMinimapButton(info)
     local show = info.db()[info.show]
     if show and not info.button and Minimap then Create(info) end
     if info.button then
         if show then info.button:Show() else info.button:Hide() end
     end
+end
+
+-- Lo enseña si estaba oculto y al revés. Devuelve el texto para el chat; command: el que lo devuelve a su sitio
+function KovSuite:ToggleMinimapButton(info, command)
+    local db = info.db()
+    db[info.show] = not db[info.show]
+    self:UpdateMinimapButton(info)
+    return "botón del minimapa " .. (db[info.show] and "visible." or "oculto. " .. command .. " lo vuelve a mostrar.")
 end

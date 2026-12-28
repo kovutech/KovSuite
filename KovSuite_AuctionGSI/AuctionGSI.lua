@@ -25,6 +25,7 @@ local DEFAULTS = {
     maxGold = 0, -- oro máximo para esos dos botones; 0 = sin límite
     -- última ordenación propia elegida (se recupera al abrir la AH y en cada búsqueda)
     sortActive = false, sortKind = "gsi", sortDesc = true,
+    minimap = true, minimapAngle = 300, -- botón del minimapa y su sitio
 }
 local Module = KovSuite:RegisterModule("AuctionGSI", DEFAULTS)
 local function DB() return Module.db or DEFAULTS end
@@ -1170,6 +1171,45 @@ ev:SetScript("OnEvent", function(_, event, result, setID)
     end
 end)
 
+-- Botón del minimapa: abre un menú con las opciones
+local function OpenMenu(button)
+    local db = Module.db
+    if not db then return end
+    if not (MenuUtil and MenuUtil.CreateContextMenu) then return SlashCmdList.KOVSUITEAG("") end
+    MenuUtil.CreateContextMenu(button, function(_, root)
+        root:CreateTitle("KovSuite: mejorar equipo")
+        if _G.AuctionHouseFrame and _G.AuctionHouseFrame:IsShown() then
+            root:CreateButton("Ver «Mejorar equipo»", function() Tabs:Select("gear", true) end)
+        end
+        root:CreateCheckbox("Mejora en porcentaje", function() return db.percent end, function()
+            db.percent = not db.percent
+            RefreshCells()
+        end)
+        root:CreateCheckbox("Al comparar, cargar todos los resultados", function() return db.autoLoad end, function()
+            db.autoLoad = not db.autoLoad
+            RequestMoreIfNeeded()
+        end)
+        local range = root:CreateButton("Niveles por debajo del tuyo")
+        for _, n in ipairs({ 0, 3, 5, 10, 15, MAX_LEVEL_RANGE }) do
+            range:CreateRadio(tostring(n), function() return LevelRange() == n end, function()
+                db.levelRange = n
+                pcall(UpdateProgress)
+            end)
+        end
+    end)
+end
+
+local BUTTON = {
+    name = "KovSuiteAuctionGSIMinimapButton", show = "minimap", angle = "minimapAngle",
+    icon = "Interface\\Icons\\INV_Hammer_15", title = "KovSuite Mejorar equipo",
+    text = "Busca en la subasta las mejoras para tu equipo. El panel sale al abrir la casa de subastas.",
+    click = "opciones", db = DB, onClick = OpenMenu,
+}
+
+local login = CreateFrame("Frame")
+login:RegisterEvent("PLAYER_LOGIN")
+login:SetScript("OnEvent", function() KovSuite:UpdateMinimapButton(BUTTON) end)
+
 SLASH_KOVSUITEAG1 = "/kag"
 SLASH_KOVSUITEAG2 = "/gsiah"
 SlashCmdList["KOVSUITEAG"] = function(msg)
@@ -1186,6 +1226,8 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         db.autoLoad = not db.autoLoad
         Print("Al comparar, cargar todos los resultados sin hacer scroll: " .. (db.autoLoad and "sí" or "no"))
         RequestMoreIfNeeded()
+    elseif msg == "minimapa" then
+        Print(KovSuite:ToggleMinimapButton(BUTTON, "/kag minimapa"))
     elseif msg:match("^rango") then
         local db = Module.db
         if not db then Print("aún no se ha cargado la configuración") return end
@@ -1230,6 +1272,7 @@ SlashCmdList["KOVSUITEAG"] = function(msg)
         Print("/kag porcentaje - alterna diferencia numérica / porcentaje")
         Print("/kag cargar     - al comparar, cargar todos los resultados sin hacer scroll (sí/no)")
         Print("/kag rango <n>  - Mejor arma / armadura: incluir hasta n niveles por debajo del tuyo (ahora " .. LevelRange() .. ")")
+        Print("/kag minimapa   - botón del minimapa (sí/no)")
         Print("/kag debug      - estado del módulo (úsalo con la AH abierta)")
     end
 end

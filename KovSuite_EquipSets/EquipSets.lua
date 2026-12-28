@@ -13,6 +13,7 @@ local DEFAULTS = {
     character = true,  -- ventana de personaje
     tooltip   = true,  -- iconos/línea en el tooltip
     mover     = true,  -- ventana de traslado junto al banco (BankMover.lua)
+    minimap   = true, minimapAngle = 180, -- botón del minimapa y su sitio
     -- characters[GUID] = { worn = nombre del conjunto puesto, sets = { [id] = { name, items } } }
     -- moverPos = { punto, puntoRelativo, x, y } si se ha movido la ventana a mano
 }
@@ -581,8 +582,56 @@ local function PrintStatus()
     print(("%s %s · tamaño %d · bolsas %s · banco %s · personaje %s · tooltip %s · traslado %s"):format(
         PREFIX, db.enabled and "|cff33ff33activo|r" or "|cffff3333desactivado|r", db.size,
         OnOff(db.bags), OnOff(db.bank), OnOff(db.character), OnOff(db.tooltip), OnOff(db.mover)))
-    print(PREFIX .. " /kes on|off · /kes tamaño <8-32> · /kes bolsas|banco|personaje|tooltip|traslado · /kes recolocar · /kes debug · /kes ranuras [n]")
+    print(PREFIX .. " /kes on|off · /kes tamaño <8-32> · /kes bolsas|banco|personaje|tooltip|traslado · /kes recolocar · /kes minimapa · /kes debug · /kes ranuras [n]")
 end
+
+---------------------------------------------------------------------
+-- Botón del minimapa: abre un menú con las opciones
+---------------------------------------------------------------------
+local MENU = {
+    { "enabled", "Mostrar los iconos" }, { "bags", "En las bolsas" }, { "bank", "En el banco" },
+    { "character", "En la ventana de personaje" }, { "tooltip", "En los tooltips" },
+    { "mover", "Ventana para trasladar conjuntos en el banco" },
+}
+
+local function OpenMenu(button)
+    local db = Module.db
+    if not db then return end
+    if not (MenuUtil and MenuUtil.CreateContextMenu) then return PrintStatus() end
+    MenuUtil.CreateContextMenu(button, function(_, root)
+        root:CreateTitle("KovSuite: conjuntos de equipo")
+        for _, option in ipairs(MENU) do
+            local key = option[1]
+            root:CreateCheckbox(option[2], function() return db[key] end, function()
+                db[key] = not db[key]
+                if key == "mover" and ns.UpdateMover then ns.UpdateMover() end
+                Refresh()
+            end)
+        end
+        local sizes = root:CreateButton("Tamaño del icono")
+        for _, size in ipairs({ 10, 12, 14, 16, 20, 24, 32 }) do
+            sizes:CreateRadio(tostring(size), function() return db.size == size end, function()
+                db.size = size
+                Refresh()
+            end)
+        end
+        root:CreateButton("Devolver la ventana del banco a su sitio", function()
+            db.moverPos = nil
+            if ns.UpdateMover then ns.UpdateMover(true) end
+        end)
+    end)
+end
+
+local BUTTON = {
+    name = "KovSuiteEquipSetsMinimapButton", show = "minimap", angle = "minimapAngle",
+    icon = "Interface\\Icons\\INV_Chest_Plate04", title = "KovSuite Conjuntos",
+    text = "Marca las piezas de tus conjuntos de equipo y los traslada entre el banco y las bolsas.",
+    click = "opciones", db = DB, onClick = OpenMenu,
+}
+
+local login = CreateFrame("Frame")
+login:RegisterEvent("PLAYER_LOGIN")
+login:SetScript("OnEvent", function() KovSuite:UpdateMinimapButton(BUTTON) end)
 
 SLASH_KOVSUITEES1 = "/kes"
 SlashCmdList.KOVSUITEES = function(msg)
@@ -602,6 +651,9 @@ SlashCmdList.KOVSUITEES = function(msg)
         db[key] = not db[key]
         print(("%s %s: %s"):format(PREFIX, TOGGLE_NAMES[key], OnOff(db[key])))
         if key == "mover" and ns.UpdateMover then ns.UpdateMover() end
+    elseif cmd == "minimapa" then
+        print(PREFIX .. " " .. KovSuite:ToggleMinimapButton(BUTTON, "/kes minimapa"))
+        return
     elseif cmd == "recolocar" or cmd == "reset" then
         db.moverPos = nil
         if ns.UpdateMover then ns.UpdateMover(true) end

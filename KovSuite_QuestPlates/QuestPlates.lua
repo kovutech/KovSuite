@@ -22,6 +22,7 @@ local DEFAULTS = {
     bosses = true,         -- X sobre los jefes, en mazmorras y bandas
     showComplete = false,  -- marcar también unidades cuya misión ya está completa
     layout = 0,            -- versión de la disposición (migración de ajustes)
+    minimap = true, minimapAngle = 275, -- botón del minimapa y su sitio
 }
 local LAYOUT_VERSION = 2   -- v2: icono por tipo + progreso, a la derecha
 local OFFSET_MAX = 150     -- límite de los deslizadores X/Y
@@ -1152,6 +1153,7 @@ local function ShowHelp()
     print("  /kqp posición izquierda | derecha | arriba | abajo | centro")
     print("  /kqp completas - marcar también misiones ya completas (sí/no)")
     print("  /kqp jefes - X sobre los jefes de mazmorras y bandas (sí/no)")
+    print("  /kqp minimapa - botón del minimapa (sí/no)")
     print("  /kqp debug - diagnóstico sobre tu objetivo actual")
 end
 
@@ -1163,6 +1165,22 @@ local function Describe(list)
     end
     return table.concat(parts, ", ")
 end
+
+local BUTTON = {
+    name = "KovSuiteQuestPlatesMinimapButton", show = "minimap", angle = "minimapAngle",
+    icon = ICONS.kill, title = "KovSuite Placas de misión",
+    text = "Iconos de misión y marca de los jefes en las placas de nombre.",
+    click = "abrir la configuración", db = DB,
+    onClick = function()
+        -- en combate, el juego no deja a los addons abrir las opciones
+        if InCombatLockdown() then return Print("la configuración se puede abrir al salir de combate") end
+        OpenOptions()
+    end,
+}
+
+local login = CreateFrame("Frame")
+login:RegisterEvent("PLAYER_LOGIN")
+login:SetScript("OnEvent", function() KovSuite:UpdateMinimapButton(BUTTON) end)
 
 SLASH_KOVSUITEQP1 = "/kqp"
 SlashCmdList.KOVSUITEQP = function(msg)
@@ -1197,6 +1215,8 @@ SlashCmdList.KOVSUITEQP = function(msg)
         else
             Print("usa: /kqp posición izquierda | derecha | arriba | abajo | centro")
         end
+    elseif cmd == "minimapa" then
+        Print(KovSuite:ToggleMinimapButton(BUTTON, "/kqp minimapa"))
     elseif cmd == "completas" then
         db.showComplete = not db.showComplete
         UpdateAll()
