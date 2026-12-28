@@ -53,7 +53,7 @@ function Sales.Request(delay)
 end
 
 local function Tick(atAuctionHouse)
-    if not atAuctionHouse or not C_AuctionHouse.QueryOwnedAuctions then return end
+    if not atAuctionHouse or not C_AuctionHouse.QueryOwnedAuctions or ns.FullScan() then return end
     if GetTime() < Sales.nextAt or ns.Scanner:IsRunning() or ns.Buyer.state ~= "none" and ns.Buyer.state ~= "gone" then
         return
     end

@@ -111,9 +111,9 @@ local function Changed(itemID)
 end
 
 -- Cualquier objeto, no solo materiales: así se puede comparar dónde se vende mejor
-function ns.NoteSeen(itemID, price)
+function ns.NoteSeen(itemID, price, house)
     if not (itemID and price and price > 0) then return end
-    ns.Seen()[itemID] = { p = price, t = time() }
+    ns.Seen(house)[itemID] = { p = price, t = time() }
     if ns.RefreshPricesSoon then ns.RefreshPricesSoon() end
     Changed(itemID)
 end
@@ -148,11 +148,66 @@ function ns.RawPrice(itemID, house)
     if market then return market, "mercado" end
 end
 
--- Búsqueda normal: lista de objetos con su precio más bajo
-local function OnBrowse()
-    for _, r in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
+-- Escaneo completo (el de Auctionator u otro addon): mientras dura, este módulo no trabaja. Las páginas llegan ya
+-- hechas con el evento y solo se guardan; se leen al terminar, a trozos. Pedir la lista entera en cada página
+-- (GetBrowseResults) frenaba el juego cada vez más según avanzaba el escaneo.
+local SCAN_QUIET = 20       -- segundos sin páginas nuevas para dar el escaneo por parado
+local READ_WAIT = 5         -- segundos tras el escaneo antes de leerlo, para que el otro addon acabe lo suyo
+local READ_PER_FRAME = 500  -- resultados leídos por fotograma
+local full                  -- { pages, house, lastAt, first, done }: la lista de la subasta es de una búsqueda sin filtros
+local reading               -- { pages, house, at, page, next }: páginas de un escaneo terminado, por leer
+
+local function StartReading()
+    if #full.pages > 0 then
+        reading = { pages = full.pages, house = full.house, at = GetTime() + READ_WAIT, page = 1, next = 1 }
+    end
+    full.pages = {}
+end
+
+local function StepReading()
+    local r = reading
+    for _ = 1, READ_PER_FRAME do
+        local result = r.pages[r.page][r.next]
+        if result then
+            if result.itemKey and result.totalQuantity ~= 0 then
+                ns.NoteSeen(result.itemKey.itemID, result.minPrice, r.house)
+            end
+            r.next = r.next + 1
+        else
+            r.page, r.next = r.page + 1, 1
+            if not r.pages[r.page] then reading = nil return end
+        end
+    end
+end
+
+-- Lista de objetos con su precio más bajo. added: solo los de la página que acaba de llegar
+local function OnBrowse(added)
+    if full then
+        if full.done then return end -- la lista entera sigue cargada: no se relee por un cambio suelto
+        full.lastAt = GetTime()
+        if added then full.pages[#full.pages + 1] = added
+        elseif full.first then full.pages[1] = C_AuctionHouse.GetBrowseResults() end
+        full.first = false
+        if C_AuctionHouse.HasFullBrowseResults() then
+            full.done = true
+            StartReading()
+        end
+        return
+    end
+    for _, r in ipairs(added or C_AuctionHouse.GetBrowseResults() or {}) do
         if r.itemKey and r.totalQuantity ~= 0 then ns.NoteSeen(r.itemKey.itemID, r.minPrice) end
     end
+end
+
+if C_AuctionHouse.SendBrowseQuery then
+    hooksecurefunc(C_AuctionHouse, "SendBrowseQuery", function(query)
+        local whole = type(query) == "table" and (query.searchString or "") == ""
+            and not (query.itemClassFilters and next(query.itemClassFilters))
+        full = whole and { pages = {}, house = ns.house, lastAt = GetTime(), first = true } or nil
+    end)
+end
+for _, name in ipairs({ "SearchForItemKeys", "SearchForFavorites" }) do
+    if C_AuctionHouse[name] then hooksecurefunc(C_AuctionHouse, name, function() full = nil end) end
 end
 
 -- Un objeto abierto para ver sus subastas: la primera es la más barata
@@ -180,12 +235,20 @@ local function OnItemSearch(itemKey)
     ns.NoteSeen(itemKey.itemID, best)
 end
 
--- Escaneo completo (el de Auctionator): toda la subasta de golpe. Se lee a trozos para no congelar el juego.
-local REPLICATE_PER_FRAME = 2000
-local replicate -- { next, total, best = { [itemID] = precio por unidad } }
+-- La otra forma de escaneo completo: toda la subasta de golpe (ReplicateItems). El juego repite el aviso muchas
+-- veces mientras carga los objetos, así que se lee una sola vez, cuando deja de avisar, y a trozos.
+local REPLICATE_WAIT = 15      -- segundos sin avisos antes de leer
+local REPLICATE_TIMEOUT = 60   -- y sin ninguna respuesta, para olvidarlo
+local REPLICATE_PER_FRAME = 500
+local replicate -- { at, answered, next, total, best = { [itemID] = precio por unidad } }; next, solo cuando ya se lee
 local function StepReplicate()
     local r = replicate
-    local last = math.min(r.total, r.next + REPLICATE_PER_FRAME - 1)
+    if not r.next then
+        if GetTime() < r.at then return end
+        if not r.answered then replicate = nil return end
+        r.next, r.total, r.best = 0, C_AuctionHouse.GetNumReplicateItems(), {}
+    end
+    local last = math.min(r.total, r.next + REPLICATE_PER_FRAME) - 1 -- índices de 0 a total - 1
     for i = r.next, last do
         local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = C_AuctionHouse.GetReplicateItemInfo(i)
         if itemID and buyout and buyout > 0 and count and count > 0 then
@@ -194,16 +257,25 @@ local function StepReplicate()
         end
     end
     r.next = last + 1
-    if r.next > r.total then
+    if r.next >= r.total then
         replicate = nil
         for itemID, unit in pairs(r.best) do ns.NoteSeen(itemID, math.floor(unit + 0.5)) end
-        return true
     end
 end
 local function OnReplicate()
-    if not (C_AuctionHouse.GetNumReplicateItems and C_AuctionHouse.GetReplicateItemInfo) then return end
-    -- índices de 0 a total - 1
-    replicate = { next = 0, total = C_AuctionHouse.GetNumReplicateItems() - 1, best = {} }
+    if not replicate or replicate.next then return end
+    replicate.answered, replicate.at = true, GetTime() + REPLICATE_WAIT
+end
+if C_AuctionHouse.ReplicateItems and C_AuctionHouse.GetNumReplicateItems and C_AuctionHouse.GetReplicateItemInfo then
+    hooksecurefunc(C_AuctionHouse, "ReplicateItems", function()
+        replicate = { at = GetTime() + REPLICATE_TIMEOUT }
+    end)
+end
+
+-- true mientras otro addon escanea la subasta entera: la búsqueda automática y la consulta de ventas esperan
+function ns.FullScan()
+    if replicate and not replicate.next then return true end
+    return full ~= nil and not full.done and GetTime() - full.lastAt < SCAN_QUIET
 end
 
 local capture = CreateFrame("Frame")
@@ -213,14 +285,22 @@ for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_HOUS
 end
 capture:SetScript("OnEvent", function(_, event, arg)
     if event == "AUCTION_HOUSE_SHOW" then ns.house = DetectHouse() return end
-    if event == "AUCTION_HOUSE_CLOSED" then ns.house = nil return end
+    if event == "AUCTION_HOUSE_CLOSED" then
+        ns.house, full, replicate = nil, nil, nil -- lo que ya estaba por leer (reading) sí se lee
+        return
+    end
     if event == "COMMODITY_SEARCH_RESULTS_UPDATED" then return OnCommodity(arg) end
     if event == "ITEM_SEARCH_RESULTS_UPDATED" then return OnItemSearch(arg) end
     if event == "REPLICATE_ITEM_LIST_UPDATE" then return OnReplicate() end
-    OnBrowse()
+    OnBrowse(event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" and type(arg) == "table" and arg or nil)
 end)
 capture:SetScript("OnUpdate", function()
     if replicate then StepReplicate() end
+    -- Parado a medias (por ejemplo, una búsqueda vacía del jugador): vale lo que haya llegado
+    if full and not full.done and #full.pages > 0 and not reading and GetTime() - full.lastAt >= SCAN_QUIET then
+        StartReading()
+    end
+    if reading and GetTime() >= reading.at and not ns.FullScan() then StepReading() end
 end)
 
 -- Precio de un objeto visto en una subasta (por defecto, la abierta) en la última hora, o nil

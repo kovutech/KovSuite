@@ -367,6 +367,8 @@ function Scanner:Start()
 end
 
 local function OnResults()
+    -- Sin una búsqueda nuestra en marcha no se toca la lista: copiarla entera cuesta mucho en un escaneo completo
+    if Scanner.phase ~= "mats" and Scanner.phase ~= "gear" then return end
     if send then return end -- respuesta a una búsqueda anterior a la nuestra
     local results = C_AuctionHouse.GetBrowseResults()
     local gear = ShowsGear(results)

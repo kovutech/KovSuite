@@ -134,6 +134,7 @@ end
 local function AutoTick()
     if not auto.on or ns.Scanner:IsRunning() then return end
     local now = GetTime()
+    if ns.FullScan() then ns.Scanner.foreignAt = now return end -- cortaría el escaneo del otro addon
     local hold = (ns.Scanner.foreignAt or -math.huge) + AUTO_HOLD
     local busy = ns.Buyer.state == "checking" or ns.Buyer.state == "ready" or ns.Buyer.state == "buying"
     if now >= auto.nextAt and now >= hold and not busy then
@@ -146,7 +147,7 @@ local function AutoLabel()
     if not auto.on then return "Auto" end
     if ns.Scanner:IsRunning() then return "Auto: buscando" end
     local b = ns.Buyer.state
-    if b == "checking" or b == "ready" or b == "buying" then return "Auto: pausa" end
+    if b == "checking" or b == "ready" or b == "buying" or ns.FullScan() then return "Auto: pausa" end
     local wait = math.max(auto.nextAt, (ns.Scanner.foreignAt or -math.huge) + AUTO_HOLD) - GetTime()
     return ("Auto: %d s"):format(math.max(0, math.ceil(wait)))
 end
