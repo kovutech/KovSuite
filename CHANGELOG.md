@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Sin publicar]
+- KovSuite_QuestChain: las misiones que solo consisten en hablar con quien las da, como la segunda «Restaurar el collar» de Talvash, ya no salen como que hay que hacerlas dentro de la mazmorra.
+- KovSuite_QuestChain: las misiones que piden más nivel del que tienes ya no impiden que diga «Puedes entrar». Si llevas todas las que puedes coger ahora, lo dice así y avisa de cuántas quedan y del nivel que piden.
+- KovSuite_QuestChain: la lista flotante da por hecho que cada visita a la mazmorra se termina entera, sin salir a medias. Si una misión de dentro necesita antes algo que solo se puede hacer al salir, va en «Dentro, en otra visita», después de «Al salir». Antes de entrar salía en «Dentro», como si se pudiera hacer en la misma visita.
 - KovSuite_EquipSets, KovSuite_QuestPlates y KovSuite_AuctionGSI: botón en el minimapa. En QuestPlates abre la configuración; en los otros dos, un menú con las opciones que antes solo se cambiaban con comandos. `/kes minimapa`, `/kqp minimapa` y `/kag minimapa` los ocultan.
 - KovSuite_Core: el aviso de un addon desactivado decía «no se ha podido cargar». Ahora dice «está desactivado».
 - KovSuite_Disenchant: ya no trabaja mientras Auctionator u otro addon escanea la subasta entera. Releía toda la lista con cada página que llegaba, cada vez más despacio. Ahora espera a que termine y lee los precios una sola vez, poco a poco. La búsqueda automática y la consulta de tus ventas también esperan: antes «Auto» podía cortar un escaneo largo.

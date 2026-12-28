@@ -461,8 +461,9 @@ end
 local function OrderInside(data)
     local left, order, waitingOut, done = {}, {}, {}, {}
     for _, task in ipairs(data.inside) do left[#left + 1] = task end
-    local inSet = {}
+    local inSet, onExit = {}, {} -- onExit: lo de fuera que depende de algo de dentro
     for _, task in ipairs(left) do inSet[task.key] = true end
+    for _, task in ipairs(data.outer.after) do onExit[task.key] = true end
     local last
     while #left > 0 do
         local pick, score
@@ -480,12 +481,13 @@ local function OrderInside(data)
         end
         last = table.remove(left, pick or 1)
         done[last.key] = true
-        -- estando ya dentro, lo que espera a algo de fuera queda para otra visita
+        -- Una visita se hace entera, sin salir a medias: el grupo no espera. Lo que obliga a salir queda
+        -- para otra visita. Estando ya dentro, eso es todo lo que espera a algo de fuera.
         local later = false
-        if data.within then
-            for _, key in ipairs(last.after) do
-                local need = data.tasks[key]
-                later = later or (need ~= nil and (not need.inside or waitingOut[key] == true))
+        for _, key in ipairs(last.after) do
+            local need = data.tasks[key]
+            if need then
+                later = later or waitingOut[key] == true or onExit[key] == true or (data.within and not need.inside)
             end
         end
         waitingOut[last.key] = later
@@ -546,6 +548,14 @@ function Route.Solve(data, first, previous, done)
         if data.enter then _, at = Leg(at, data.enter) end
         local after = Order(data.after, at, nil, Pause)
         local inside, result = OrderInside(data), {}
+        -- lo de fuera que espera a la otra visita va detrás de ella
+        for _, task in ipairs(after) do
+            task.later = false
+            for _, key in ipairs(task.after) do
+                local need = data.tasks[key]
+                if need and need.later then task.later = true break end
+            end
+        end
         local function Put(list, section, want)
             for _, task in ipairs(list) do
                 if want == nil or (task.later or false) == want then
@@ -557,8 +567,10 @@ function Route.Solve(data, first, previous, done)
         if data.within then Put(inside, "inside", false) end
         Put(before, "before")
         if data.enter then Put({ data.enter }, "before") end
-        if data.within then Put(inside, "again", true) else Put(inside, "inside") end
-        Put(after, "after")
+        if not data.within then Put(inside, "inside", false) end
+        Put(after, "after", false)
+        Put(inside, "again", true)
+        Put(after, "after", true)
         return result
     end)
     solver:Show()

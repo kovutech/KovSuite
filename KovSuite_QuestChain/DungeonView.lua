@@ -94,7 +94,9 @@ local function CountText(count)
     if count.total == 0 then return "|cffa9f08aPuedes entrar|r · " .. LeftText(p) end
     local carried = ("llevas %d de %d"):format(count.have, count.total)
     local missing = count.total - count.have
-    if missing == 0 then return "|cffa9f08aPuedes entrar|r · " .. carried end
+    if missing == 0 then
+        return "|cffa9f08aPuedes entrar|r · " .. carried .. (count.low > 0 and (" · %d sin nivel"):format(count.low) or "")
+    end
     return ("|cffffcf8aTe %s %d|r · %s"):format(missing == 1 and "falta" or "faltan", missing, carried)
 end
 
@@ -226,8 +228,8 @@ local function CreatePicker(parent)
         local start = debugprofilestop()
         repeat
             local id = table.remove(queue, 1)
-            local have, total, progress = ns.DungeonCounts(id)
-            counts[id] = { have = have, total = total, progress = progress }
+            local have, total, progress, low = ns.DungeonCounts(id)
+            counts[id] = { have = have, total = total, progress = progress, low = low }
             for _, card in ipairs(cards) do
                 if card.id == id and card:IsShown() then card:SetCount(counts[id]) end
             end
@@ -660,6 +662,9 @@ local function RenderPage(id)
     elseif plan.pending > 0 then
         head.Verdict:SetText(("|cffffcf5aEspera antes de entrar: te %s %d %s|r"):format(
             plan.pending == 1 and "falta" or "faltan", plan.pending, plan.pending == 1 and "misión" or "misiones"))
+    elseif plan.low > 0 then
+        head.Verdict:SetText(plan.total > 0 and "|cffa9f08aPuedes entrar: llevas todas las que puedes coger ahora|r"
+            or "|cffa9f08aPuedes entrar: ahora no puedes coger ninguna|r")
     elseif plan.total > 0 then
         head.Verdict:SetText("|cffa9f08aPuedes entrar: llevas todas las misiones|r")
     else
@@ -673,6 +678,8 @@ local function RenderPage(id)
     elseif plan.total == 0 and progress.left + progress.unsure > 0 then
         count = ("Completadas: %d · %s"):format(progress.done, LeftText(progress))
     end
+    local low = not progress.complete and ns.LowText(plan)
+    if low then count = count .. (count ~= "" and " · " or "") .. low end
     if #plan.unsure > 0 then
         count = count .. (count ~= "" and " · " or "") .. ("%d sin datos suficientes"):format(#plan.unsure)
     end

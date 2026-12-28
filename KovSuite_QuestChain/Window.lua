@@ -318,6 +318,9 @@ local function RenderPreparation()
         verdict = ("|cff33ff33Has completado todas las misiones (%d).|r"):format(progress.done)
     elseif progress.none then
         verdict = Muted("No constan misiones para tu personaje.")
+    elseif plan.low > 0 and plan.pending == 0 then
+        verdict = "|cff33ff33" .. (plan.total > 0 and "Puedes entrar: ya llevas todas las que puedes coger ahora."
+            or "Puedes entrar: ahora no puedes coger ninguna.") .. "|r " .. ns.LowText(plan) .. "."
     elseif plan.total == 0 then
         verdict = "|cff33ff33No tienes que llevar ninguna misión aceptada para entrar.|r"
     elseif plan.pending == 0 then
@@ -338,9 +341,9 @@ local function RenderPreparation()
         end
     end
 
-    local missing, carried = {}, {}
+    local missing, carried, low = {}, {}, {}
     for _, item in ipairs(plan.accept) do
-        local list = (item.state == "active" or item.state == "ready") and carried or missing
+        local list = (item.state == "active" or item.state == "ready") and carried or item.low and low or missing
         list[#list + 1] = item
     end
     if #missing > 0 then
@@ -350,6 +353,10 @@ local function RenderPreparation()
     if #carried > 0 then
         Header(("Ya las llevas aceptadas (%d de %d)"):format(plan.have, plan.total))
         for _, item in ipairs(carried) do AddCarryItem(item) end
+    end
+    if #low > 0 then
+        Header(("Te falta nivel: no hace falta esperar para entrar (%d)"):format(#low))
+        for _, item in ipairs(low) do AddCarryItem(item) end
     end
     if #plan.carried > 0 then
         Header(("También en tu diario: ya no hace falta entrar (%d)"):format(#plan.carried))

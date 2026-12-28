@@ -497,16 +497,24 @@ local function UpdateQuests(id)
     for _, want in ipairs({ true, false }) do -- primero las que llevas, igual que los cuadros
         for _, item in ipairs(plan.accept) do
             local have = item.state == "ready" or item.state == "active"
-            if have == want then list[#list + 1] = { id = item.entry.id, have = have } end
+            if have == want and not item.low then list[#list + 1] = { id = item.entry.id, have = have } end
         end
     end
     win.Quests.list = list
     -- todos los cuadros en verde: ya se puede entrar
     local all = plan.total > 0 and plan.have == plan.total
-    win.Quests.Text:SetText(all and (plan.total == 1 and "|cff6fe06fPuedes entrar: llevas la única misión|r"
-        or "|cff6fe06fPuedes entrar: llevas las %d misiones|r"):format(plan.total)
-        or plan.total > 0 and ("Misiones para entrar: llevas %d de %d"):format(plan.have, plan.total)
-        or "No te queda ninguna que llevar aceptada")
+    local text
+    if all and plan.low > 0 then -- las que piden más nivel salen al pie (LevelNote)
+        text = "|cff6fe06fPuedes entrar: llevas las que puedes coger ahora|r"
+    elseif all then
+        text = plan.total == 1 and "|cff6fe06fPuedes entrar: llevas la única misión|r"
+            or ("|cff6fe06fPuedes entrar: llevas las %d misiones|r"):format(plan.total)
+    elseif plan.total > 0 then
+        text = ("Misiones para entrar: llevas %d de %d"):format(plan.have, plan.total)
+    else
+        text = plan.low > 0 and "Ahora no puedes coger ninguna para llevar" or "No te queda ninguna que llevar aceptada"
+    end
+    win.Quests.Text:SetText(text)
     win.Quests.Bar:SetShown(plan.total > 0)
     win.Quests.Bar:Paint(plan.total, function(i)
         return i <= plan.have and { 0.50, 0.86, 0.35 } or { 0.05, 0.03, 0.02, 0.85 }
@@ -680,13 +688,8 @@ local function LevelNote(id)
     local level, plan, low = UnitLevel("player") or 0, ns.Prepare(id), {}
     for _, items in ipairs({ plan.accept, plan.outside, plan.inside }) do
         for _, item in ipairs(items) do
-            if item.state == "blocked" or item.state == "available" then
-                local need = ns.Field(item.entry.id, "requiredLevel") or 0
-                for _, step in ipairs(item.before) do
-                    need = math.max(need, ns.Field(step.id, "requiredLevel") or 0)
-                end
-                if need > level then low[#low + 1] = { id = item.entry.id, need = need, order = #low } end
-            end
+            local need = ns.LevelNeeded(item)
+            if need then low[#low + 1] = { id = item.entry.id, need = need, order = #low } end
         end
     end
     if #low == 0 then return nil end
@@ -719,7 +722,8 @@ local function EmptyText(id)
             or ("Te faltan %d, que aún esperan a otras misiones o a un requisito."):format(pending))
     end
     -- llevas todas las que se cogen fuera, y sus cadenas están hechas; se avisa de lo que quede aparte
-    local text = DONE .. "|cff6fe06fYa has conseguido todas las misiones de esta mazmorra. ¡Puedes entrar!|r"
+    local text = DONE .. (plan.low > 0 and "|cff6fe06fYa has conseguido todas las misiones que puedes coger ahora. ¡Puedes entrar!|r"
+        or "|cff6fe06fYa has conseguido todas las misiones de esta mazmorra. ¡Puedes entrar!|r")
     local function Note(n, one, many)
         if n > 0 then text = text .. "\n" .. (n == 1 and one or many:format(n)) end
     end

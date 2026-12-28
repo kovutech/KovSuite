@@ -310,6 +310,13 @@ local function SameGiver(id)
     return false
 end
 
+-- Sin texto de objetivos no hay nada que hacer: es solo hablar con quien la da (la segunda «Restaurar el
+-- collar», 2361, de Uldaman). No es que falten datos.
+local function HasText(id)
+    local text = ctx.Q.Get(id, "objectivesText")
+    return type(text) == "table" and next(text) ~= nil or type(text) == "string" and text ~= ""
+end
+
 -- Dónde se hace una misión: "inside", "outside" u "other" (otra mazmorra, con su ID).
 -- El tercer valor avisa: "unknown" si se supone porque no consta el sitio, "both" si también se puede fuera.
 local workCache = {}
@@ -332,7 +339,7 @@ local function Work(id, dungeon)
     if own and not here and not other then
         -- specialFlags 2: se completa con algo que el juego comprueba aparte (escolta, evento…)
         local event = math.floor((ctx.Q.Get(id, "specialFlags") or 0) / 2) % 2 == 1
-        unknown = unknown or ((event or not any) and SameGiver(id))
+        unknown = unknown or ((event or not any and HasText(id)) and SameGiver(id))
     end
     if not here and not other then
         if EndsInside(id, dungeon) then
@@ -447,10 +454,22 @@ end
 -- "carried": están en el diario, pero ya no hay que entrar por ellas (listas para entregar fuera, sobre todo)
 local SECTIONS = { "accept", "carried", "before", "inside", "outside", "unsure", "done", "never", "repeatable", "related" }
 
--- { accept = { { entry, state, before, via, guess } }, before = …, have = en el diario, total = … }
+-- Nivel que piden una misión sin coger y los pasos que le faltan, si es mayor que el tuyo; si no, nil.
+-- Las que hay que llevar y piden más nivel no impiden entrar: hoy no se pueden coger.
+function ns.LevelNeeded(item)
+    if item.state ~= "blocked" and item.state ~= "available" then return nil end
+    local need = ctx.Q.Get(item.entry.id, "requiredLevel") or 0
+    for _, step in ipairs(item.before or {}) do
+        need = math.max(need, ctx.Q.Get(step.id, "requiredLevel") or 0)
+    end
+    return need > (UnitLevel("player") or 0) and need or nil
+end
+
+-- { accept = { { entry, state, before, via, guess, low } }, before = …, have = en el diario, total = …, low = … }
+-- low: en cada misión, el nivel que le falta; en el total, cuántas son. Esas no cuentan en total.
 local function Sort(dungeon)
     if sorted[dungeon.id] then return sorted[dungeon.id] end
-    local result, used = { have = 0, total = 0, finished = 0 }, {}
+    local result, used = { have = 0, total = 0, low = 0, finished = 0 }, {}
     for _, key in ipairs(SECTIONS) do result[key] = {} end
     sorted[dungeon.id] = result
 
@@ -497,8 +516,13 @@ local function Sort(dungeon)
         if used[result.accept[i].entry.id] then table.remove(result.accept, i) end
     end
     for _, item in ipairs(result.accept) do
-        result.total = result.total + 1
-        if InLog(item.state) then result.have = result.have + 1 end
+        item.low = ns.LevelNeeded(item)
+        if item.low then
+            if item.entry.mine then result.low = result.low + 1 end
+        else
+            result.total = result.total + 1
+            if InLog(item.state) then result.have = result.have + 1 end
+        end
     end
     -- también los pasos que abren las que se hacen enteras fuera
     local accepted = {}
@@ -597,12 +621,12 @@ function ns.DungeonProgress(id)
     return p
 end
 
--- Para las tarjetas: cuántas hay que llevar aceptadas, cuántas llevas ya y lo completado
+-- Para las tarjetas: cuántas llevas ya, cuántas hay que llevar aceptadas, lo completado y cuántas piden más nivel
 function ns.DungeonCounts(id)
     local dungeon = ns.Dungeon(id)
-    if not dungeon then return 0, 0, ns.DungeonProgress(id) end
+    if not dungeon then return 0, 0, ns.DungeonProgress(id), 0 end
     local result = Sort(dungeon)
-    return result.have, result.total, ns.DungeonProgress(id)
+    return result.have, result.total, ns.DungeonProgress(id), result.low
 end
 
 -- Qué hay que hacer: "collect" (con el objeto), "kill", "object", "talk" o "event"
@@ -703,13 +727,21 @@ local function Obstacle(item)
     return "«" .. ns.Title(first.id) .. "»: " .. (FirstReason(first.id) or "no consta qué falta.")
 end
 
+-- "Hay 1 más que pide nivel 42", o nil
+function ns.LowText(plan)
+    if plan.low == 0 then return nil end
+    return plan.low == 1 and ("Hay 1 más que pide nivel %d"):format(plan.lowLevel)
+        or ("Hay %d más que piden nivel %d o más"):format(plan.low, plan.lowLevel)
+end
+
 -- carried: otras de la mazmorra que ya están en el diario; no cuentan para poder entrar
 -- accept, before, inside, outside, unsure: elementos de cada fase; los de before dicen en leads qué abren; los de accept llevan obstacle si no se puede seguir
 -- outside: misiones de la mazmorra que se hacen enteras fuera; llevan outside y, si no se puede seguir, obstacle
 -- groups: por dónde empezar, por zona { name, items = { { id, state, source, unsure, leads } } }
+-- low, lowLevel: cuántas piden más nivel y el menor que piden; no cuentan en total ni en pending, porque no impiden entrar
 -- pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
 function ns.Prepare(id)
-    local plan = { accept = {}, carried = {}, before = {}, inside = {}, outside = {}, unsure = {}, groups = {}, pending = 0, steps = 0, have = 0, total = 0 }
+    local plan = { accept = {}, carried = {}, before = {}, inside = {}, outside = {}, unsure = {}, groups = {}, pending = 0, steps = 0, have = 0, total = 0, low = 0 }
     local dungeon = ns.Dungeon(id)
     if not dungeon then return plan end
     local result, groups, tasks, here, steps = Sort(dungeon), {}, {}, ns.PlayerMap(), {}
@@ -751,14 +783,18 @@ function ns.Prepare(id)
     end
     plan.carried = result.carried
     for _, item in ipairs(plan.accept) do
-        plan.total = plan.total + 1
+        if item.low then
+            plan.low, plan.lowLevel = plan.low + 1, math.min(plan.lowLevel or item.low, item.low)
+        else
+            plan.total = plan.total + 1
+        end
         if InLog(item.state) then
             plan.have = plan.have + 1
         else
-            plan.pending = plan.pending + 1
+            if not item.low then plan.pending = plan.pending + 1 end
             item.obstacle = Obstacle(item)
             for _, step in ipairs(item.before) do
-                if not counted[step.id] then counted[step.id], plan.steps = true, plan.steps + 1 end
+                if not item.low and not counted[step.id] then counted[step.id], plan.steps = true, plan.steps + 1 end
                 steps[step.id] = steps[step.id] or {}
                 table.insert(steps[step.id], item.entry.id)
             end
