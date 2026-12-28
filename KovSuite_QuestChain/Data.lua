@@ -661,7 +661,16 @@ local function NpcSource(id)
     return { kind = "npc", name = N.Get(id, "name") or ("PNJ " .. id), spot = PickSpawn(N.Get(id, "spawns")) }
 end
 
+-- Objetos del mapa que hace aparecer el propio jugador con algo de sus bolsas, y con qué. En los datos
+-- constan dentro de la mazmorra, pero no hay que ir a ningún sitio.
+local SUMMONED = { [112877] = 7667 } -- cuenco de visión de Talvash (Uldaman), con su ampolla
+
 local function ObjectSource(id)
+    local item = SUMMONED[id]
+    if item then
+        return { kind = "object", name = O.Get(id, "name") or ("Objeto " .. id),
+                 uses = C_Item and Safe(C_Item.GetItemNameByID, item) or I.Get(item, "name") or ("objeto " .. item) }
+    end
     return { kind = "object", name = O.Get(id, "name") or ("Objeto " .. id), spot = PickSpawn(O.Get(id, "spawns")) }
 end
 
@@ -853,6 +862,7 @@ function Module.TurnIn(id)
     if not Connect() or not ns.Exists(id) then return nil end
     local source = ns.Finishers(id)[1]
     if not source then return nil end
+    if source.uses then return "Entrégala donde estés: usa " .. source.uses end
     local zone = source.spot and (source.spot.zone or ns.MapName(source.spot.map))
     return (source.kind == "npc" and "Entrégala a " or "Entrégala en ") .. source.name .. (zone and ", " .. zone or "")
 end

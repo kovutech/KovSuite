@@ -225,6 +225,10 @@ function Route.Build(id)
         Add({ key = quest .. ":turnin", quest = quest, kind = "turnin", who = who, spots = spots, inside = inside, after = last })
     end
 
+    -- Lo que se entrega o se coge con un objeto de las bolsas se hace donde estés: dentro, si ya
+    -- estás allí o si depende de algo de dentro; si no, antes de entrar.
+    for _, task in ipairs(all) do task.anywhere = task.who and task.who.uses and task.kind ~= "work" or nil end
+
     -- ¿Depende de algo de dentro?
     local depends = {}
     local function NeedsInside(task)
@@ -238,6 +242,7 @@ function Route.Build(id)
         return depends[task.key]
     end
     for _, task in ipairs(all) do
+        if task.anywhere and (data.within or NeedsInside(task)) then task.inside = true end
         local list = task.inside and data.inside or NeedsInside(task) and data.after or data.before
         list[#list + 1] = task
     end
@@ -283,7 +288,7 @@ function Defer(data, first)
     end
     for _, task in ipairs(data.before) do
         if task.kind == "turnin" and task.key ~= first and ns.State(task.quest) == "ready"
-            and ns.WorkIn(task.quest, data.id) == "inside" then
+            and not task.anywhere and ns.WorkIn(task.quest, data.id) == "inside" then
             local opens = false
             for _, other in ipairs(data.inside) do opens = opens or Moves(other, task.key, {}) end
             defer[task.key] = not opens or nil
@@ -324,6 +329,7 @@ local START = {} -- desde donde está el personaje
 local legs, Seconds = {}, nil
 
 local function Leg(from, task)
+    if task.anywhere then return 0, from end
     local known = legs[from]
     if not known then
         known = {}
@@ -465,7 +471,8 @@ local function OrderInside(data)
             for _, key in ipairs(task.after) do free = free and (done[key] or not inSet[key]) end
             if free then
                 local s = 0
-                if last and task.who and last.who and task.who.name == last.who.name then s = 3
+                if task.anywhere then s = 4
+                elseif last and task.who and last.who and task.who.name == last.who.name then s = 3
                 elseif task.kind == "take" then s = 2
                 elseif last and task.quest == last.quest then s = 1 end
                 if not score or s > score then pick, score = i, s end

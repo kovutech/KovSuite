@@ -1,5 +1,9 @@
 # Changelog
 
+## [Sin publicar]
+- KovSuite_QuestChain: «Encuentra las gemas» (Uldaman) ya no sale como que hay que entregarla dentro. El cuenco de visión aparece donde estés al usar la ampolla de Talvash, y ahora la lista lo dice así.
+- KovSuite_QuestChain: en la lista flotante, los pasos de una misión que aún no has cogido dicen de cuál son y que sin llevarla no cuentan.
+
 ## [0.4.1]
 - KovSuite_QuestPlates: el panel de configuración podía salir a medias, sin la marca de ejemplo ni los tiradores de tamaño y posición. Pasaba si el juego no dejaba leer las medidas de una placa de nombre a la vista.
 

@@ -289,6 +289,7 @@ local function Quoted(id) return "«" .. ns.Title(id) .. "»" end
 local function GiverText(id, verb)
     local source = ns.BestSource(verb == "to" and ns.Finishers(id) or ns.Starters(id))
     if not source then return verb == "to" and "No consta dónde se entrega." or "No consta quién la da." end
+    if source.uses then return "Donde estés: usa " .. source.uses .. "." end
     local place = source.spot and (source.spot.zone or ns.MapName(source.spot.map))
     local text
     if source.kind == "item" then

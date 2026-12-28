@@ -95,7 +95,7 @@ local function Update(dt)
     if not goal then
         SetPicture(target.icon and "icon" or nil)
         if target.big then SetTexts(target.big, target.hint or "") return end
-        SetTexts("", target.within and "Dentro no hay flecha: sigue los pasos" or "No consta el sitio")
+        SetTexts("", target.anywhere and "Úsalo donde estés" or target.within and "Dentro no hay flecha: sigue los pasos" or "No consta el sitio")
         return
     end
     local zone = goal.zone or ns.MapName(goal.map) or "otra zona"

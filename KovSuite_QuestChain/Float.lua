@@ -76,6 +76,7 @@ end
 
 local function WhoTitle(who)
     if not who then return "No consta con quién" end
+    if who.uses then return "Usa " .. who.uses end
     if who.kind == "npc" then return "Habla con " .. who.name end
     if who.kind == "item" then
         return who.from and who.from.kind == "npc" and "Mata a " .. who.from.name or "Consigue " .. who.name
@@ -105,6 +106,12 @@ local function Describe(step)
         else title = place.name end
         local live = task.live and ColorObjective(task.live, ON_PARCHMENT)
         local detail = AllObjectives(task.quest, ON_PARCHMENT) or short or ns.Objectives(task.quest)[1]
+        local state = ns.State(task.quest)
+        if state ~= "ready" and state ~= "active" then
+            -- sin llevar la misión, matar al enemigo o buscar el objeto no cuenta
+            local missing = "Para " .. Quoted(task.quest) .. ", que aún no has cogido. Sin llevarla no cuenta."
+            return title, (short and short .. "\n" or "") .. missing, missing .. (detail and "\n" .. detail or "")
+        end
         return title, live or short, "Para " .. Quoted(task.quest) .. "." .. (detail and "\n" .. detail or "")
     end
     local give, take = {}, {}
@@ -117,6 +124,7 @@ local function Describe(step)
         local verb = task.who and task.who.kind == "item" and "Empieza " or "Coge "
         text = (text ~= "" and text .. " " or "") .. verb .. Join(take) .. "."
     end
+    if task.who and task.who.uses then text = "Donde estés: aparece " .. task.who.name .. ". " .. text end
     return WhoTitle(task.who), nil, text
 end
 
@@ -355,7 +363,7 @@ local function UpdateArrow()
     if not step then Arrow.Set(nil) return end
     local work = step.tasks[1].kind == "work"
     local info = { key = step.key, title = step.title, elite = step.elite, spots = step.spots, many = work,
-                   within = data.within, note = work and step.sub or not work and step.detail or nil }
+                   within = data.within, anywhere = step.tasks[1].anywhere, note = work and step.sub or not work and step.detail or nil }
     local leg, aboard = CurrentLeg()
     if leg and leg.final then
         info.guide = leg.guide

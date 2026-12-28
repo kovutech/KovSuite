@@ -724,6 +724,8 @@ function ns.Prepare(id)
         local key, name, rank
         if state == "active" then
             key, name, rank = "active", "Ya en tu diario: complétalas", 0
+        elseif source and source.uses then
+            key, name, rank = "anywhere", "Donde estés", 0
         elseif within then
             key, name, rank = "in" .. within, "Dentro de " .. (dungeons[within].name or dungeons[within].english), 3
         elseif spot and (spot.map or spot.zone) then

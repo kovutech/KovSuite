@@ -54,6 +54,7 @@ local function SpotText(spot)
 end
 
 local function SourceText(source)
+    if source.uses then return source.name .. ": aparece donde estés al usar " .. source.uses end
     local text
     if source.kind == "npc" then
         text = source.name
