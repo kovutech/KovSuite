@@ -63,7 +63,7 @@ function ns.BuildDungeons(context)
         if not EXCLUDED[id] then
             local dungeon = dungeons[id]
             if not dungeon then
-                dungeon = { id = id, raid = RAIDS[id] or false, entrances = {}, own = {}, related = {} }
+                dungeon = { id = id, raid = RAIDS[id] or false, entrances = {}, own = {}, related = {}, follow = {} }
                 dungeons[id] = dungeon
             end
             if id == area then dungeon.english = info[1] end
@@ -251,6 +251,86 @@ local function FindRelated(entry)
     end
 end
 
+---------------------------------------------------------------------
+-- Continuaciones: lo que dan al entregar una misión de la mazmorra, si solo es hablar o entregar
+---------------------------------------------------------------------
+-- En los datos son de otra zona («En las pesadillas», 3370, que abre «El fragmento brillante» de las Cuevas de
+-- los Lamentos). También vale que el objetivo sea hablar con un personaje amistoso («El vigilante de piedra»,
+-- 2954, de la cadena de Uldaman). Si pide algo más o lleva a otra mazmorra, la cadena se corta ahí.
+local TALK_ICON = 5 -- así marca QuestieDB los objetivos de criatura que son hablar con ella
+local function TalkObjective(kind, o)
+    if kind ~= 1 or type(o) ~= "table" or not o[1] or o[3] ~= TALK_ICON or not ctx.N.Get(o[1], "friendlyToFaction") then return false end
+    local _, count, outside = Locate({ o[1] })
+    return count == 0 or outside
+end
+
+local function OnlyTalk(entry, dungeon)
+    local Q, id = ctx.Q, entry.id
+    if entry.dungeon or entry.repeatable or ns.IsEvent(id) then return false end
+    local given, talks = Q.Get(id, "sourceItemId"), false
+    for kind, list in pairs(Q.Get(id, "objectives") or {}) do
+        for _, o in pairs(type(list) == "table" and list or {}) do
+            if TalkObjective(kind, o) then talks = true
+            elseif not (kind == 3 and type(o) == "table" and o[1] and o[1] == given) then return false end
+        end
+    end
+    -- el juego comprueba algo aparte: si no consta que sea hablar, puede ser un evento o una escolta
+    if not talks and math.floor((Q.Get(id, "specialFlags") or 0) / 2) % 2 == 1 then return false end
+    if Q.Get(id, "triggerEnd") or next(Q.Get(id, "extraObjectives") or {}) or next(Q.Get(id, "requiredSourceItems") or {}) then return false end
+    local from, to = Q.Get(id, "startedBy") or {}, Q.Get(id, "finishedBy") or {}
+    if not (next(from[1] or {}) or next(from[2] or {})) or not (next(to[1] or {}) or next(to[2] or {})) then return false end
+    if not talks and ns.TalkUnclear(id) then return false end
+    local ids, count, outside = Locate(from[1], from[2])
+    if count > 0 and not outside and not ids[dungeon] then return false end
+    local _, ends, endsOutside = Locate(to[1], to[2])
+    return ends == 0 or endsOutside
+end
+
+local function AddFollowUps(Pause)
+    local opens = {} -- misión -> las que la piden
+    for _, entry in ipairs(ctx.index) do
+        local before = ctx.Q.Get(entry.id, "preQuestSingle")
+        if not (before and next(before)) then before = ctx.Q.Get(entry.id, "preQuestGroup") end
+        for _, pre in pairs(before or {}) do
+            pre = math.abs(pre)
+            opens[pre] = opens[pre] or {}
+            table.insert(opens[pre], { entry = entry, before = before })
+        end
+        Pause()
+    end
+    for _, dungeon in ipairs(ordered) do
+        local member, queue = {}, {}
+        local function Join(id)
+            if not member[id] then member[id], queue[#queue + 1] = true, id end
+        end
+        for _, entry in ipairs(dungeon.own) do Join(entry.id) end
+        for _, entry in ipairs(dungeon.related) do
+            local work, _, guess = ns.WorkIn(entry.id, dungeon.id)
+            if work == "inside" and not guess then Join(entry.id) end
+        end
+        local i = 1
+        while queue[i] do
+            for _, link in ipairs(opens[queue[i]] or {}) do
+                local id, all = link.entry.id, true
+                -- si también pide misiones de fuera, no es solo la continuación
+                for _, pre in pairs(link.before) do all = all and member[math.abs(pre)] == true end
+                if all and not member[id] and OnlyTalk(link.entry, dungeon.id) then
+                    Join(id)
+                    dungeon.follow[id] = true
+                    dungeon.own[#dungeon.own + 1] = link.entry
+                end
+            end
+            i = i + 1
+        end
+        Pause()
+    end
+end
+
+function ns.IsFollowUp(id, dungeonID)
+    local dungeon = dungeons[dungeonID]
+    return dungeon ~= nil and dungeon.follow[id] == true
+end
+
 ns.relatedState = nil -- nil = sin empezar, "working", "ready" o "error"
 local worker, job = CreateFrame("Frame"), nil
 worker:Hide()
@@ -269,13 +349,17 @@ function ns.StartRelated()
     ns.relatedState = "working"
     job = coroutine.create(function()
         local start = debugprofilestop()
-        for _, entry in ipairs(ctx.index) do
-            FindRelated(entry)
+        local function Pause()
             if debugprofilestop() - start > WORK_MS then
                 coroutine.yield()
                 start = debugprofilestop()
             end
         end
+        for _, entry in ipairs(ctx.index) do
+            FindRelated(entry)
+            Pause()
+        end
+        AddFollowUps(Pause)
     end)
     worker:Show()
 end
@@ -316,6 +400,9 @@ local function HasText(id)
     local text = ctx.Q.Get(id, "objectivesText")
     return type(text) == "table" and next(text) ~= nil or type(text) == "string" and text ~= ""
 end
+
+-- La da y la recoge el mismo y tiene texto de objetivos, que no constan: no se sabe si es solo hablar
+function ns.TalkUnclear(id) return HasText(id) and SameGiver(id) end
 
 -- Dónde se hace una misión: "inside", "outside" u "other" (otra mazmorra, con su ID).
 -- El tercer valor avisa: "unknown" si se supone porque no consta el sitio, "both" si también se puede fuera.
@@ -589,10 +676,12 @@ function ns.DungeonProgress(id)
     if not dungeon then return { done = 0, left = 0, unsure = 0 } end
     local result = Sort(dungeon)
     if result.progress then return result.progress end
-    local p, unsure = { done = 0, left = 0, unsure = 0, working = ns.relatedState == "working" }, {}
+    -- quests: las que se cuentan, hechas o no
+    local p, unsure = { done = 0, left = 0, unsure = 0, quests = {}, working = ns.relatedState == "working" }, {}
     for _, item in ipairs(result.unsure) do unsure[item.entry.id] = true end
     local function Count(entry)
         local state = ns.State(entry.id)
+        local before = p.left + p.done
         if InLog(state) then
             p.left = p.left + 1
         elseif not entry.mine or entry.repeatable or state == "never" then
@@ -606,6 +695,7 @@ function ns.DungeonProgress(id)
         else
             p.left = p.left + 1
         end
+        if p.left + p.done > before then p.quests[#p.quests + 1] = entry.id end
     end
     for _, entry in ipairs(dungeon.own) do Count(entry) end
     for _, entry in ipairs(dungeon.related) do

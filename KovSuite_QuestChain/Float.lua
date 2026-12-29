@@ -60,12 +60,16 @@ local function ColorObjective(objective, colors)
     return ("|cff%02x%02x%02x%s|r"):format(c[1], c[2], c[3], objective.text)
 end
 
-local function Quoted(id) return "«" .. ns.Title(id) .. "»" end
-
-local function Join(list)
-    if #list < 2 then return list[1] or "" end
-    return table.concat(list, ", ", 1, #list - 1) .. " y " .. list[#list]
+-- Hay cadenas con varias misiones que se llaman igual: " (2.ª parte)" en las que siguen a otra con su nombre
+local function Part(id)
+    local title, part = ns.Title(id), 1
+    for _, step in ipairs(ns.Path(id)) do
+        if step.id ~= id and ns.Title(step.id) == title then part = part + 1 end
+    end
+    return part > 1 and (" (%d.ª parte)"):format(part) or ""
 end
+
+local function Quoted(id) return "«" .. ns.Title(id) .. "»" .. Part(id) end
 
 -- Todos los objetivos de una misión del diario, uno por línea
 local function AllObjectives(id, colors)
@@ -114,36 +118,62 @@ local function Describe(step)
         end
         return title, live or short, "Para " .. Quoted(task.quest) .. "." .. (detail and "\n" .. detail or "")
     end
-    local give, take = {}, {}
-    for _, other in ipairs(step.tasks) do
-        local list = other.kind == "turnin" and give or take
-        list[#list + 1] = Quoted(other.quest)
-    end
-    local text = #give > 0 and "Entrega " .. Join(give) .. "." or ""
-    if #take > 0 then
-        local verb = task.who and task.who.kind == "item" and "Empieza " or "Coge "
-        text = (text ~= "" and text .. " " or "") .. verb .. Join(take) .. "."
-    end
-    if task.who and task.who.uses then text = "Donde estés: aparece " .. task.who.name .. ". " .. text end
-    return WhoTitle(task.who), nil, text
+    -- una sola acción: coger o entregar una misión
+    local who = task.who
+    local verb = task.kind == "turnin" and "Entrega " or who and who.kind == "item" and "Empieza " or "Coge "
+    local where = WhoTitle(who) .. "."
+    if who and who.uses then where = where .. " Aparece " .. who.name .. ", donde estés." end
+    return verb .. Quoted(task.quest), where, where
 end
 
--- Junta en un solo paso lo que se hace seguido con el mismo personaje
+-- Nivel de la misión, o nil si no consta (las que se adaptan a tu nivel)
+local function QuestLevel(id)
+    local entry = id and ns.Entry(id)
+    local level = entry and entry.level or 0
+    if id and level <= 0 and C_QuestLog.GetQuestDifficultyLevel then
+        local ok, value = pcall(C_QuestLog.GetQuestDifficultyLevel, id)
+        level = ok and type(value) == "number" and value or 0
+    end
+    return level > 0 and level or nil
+end
+
+-- Con el color de dificultad del diario del juego
+local function LevelColor(level)
+    local c = GetQuestDifficultyColor and GetQuestDifficultyColor(level)
+    if type(c) == "table" and c.r then return c.r, c.g, c.b end
+    return 1, 1, 1
+end
+
+-- Cada paso es una acción: coger una misión, completar todos sus objetivos o entregarla.
+-- Los objetivos de una misión van en un solo paso, en el sitio del primero que toca; la flecha lleva a ese y, al
+-- terminarlo, al siguiente. Si unos son fuera y otros dentro, sale en las dos partes con el mismo número.
 local function BuildSteps(list)
     steps = {}
+    local works = {}
     for _, task in ipairs(list) do
-        local last = steps[#steps]
-        local talk = (task.kind == "take" or task.kind == "turnin") and task.who and task.who.kind ~= "item"
-        if talk and last and last.talk and last.section == task.section
-            and last.who.name == task.who.name and last.who.kind == task.who.kind then
-            last.tasks[#last.tasks + 1] = task
-            last.elite = last.elite or task.elite
+        local key = task.kind == "work" and task.quest .. ":" .. tostring(task.section)
+        local known = key and works[key]
+        if known then
+            known.tasks[#known.tasks + 1] = task
+            known.elite = known.elite or task.elite
         else
-            steps[#steps + 1] = { key = task.key, tasks = { task }, talk = talk, who = task.who, elite = task.elite,
-                                  section = task.section, spots = task.spots, points = task.points }
+            local step = { key = task.key, tasks = { task }, elite = task.elite,
+                           section = task.section, spots = task.spots, points = task.points }
+            steps[#steps + 1] = step
+            if key then works[key] = step end
         end
     end
-    for _, step in ipairs(steps) do step.title, step.sub, step.detail = Describe(step) end
+    for _, step in ipairs(steps) do
+        step.title, step.sub, step.detail = Describe(step)
+        step.level = QuestLevel(step.tasks[1].quest)
+        if #step.tasks > 1 then -- varios objetivos: el título es la misión, y debajo, por cuál empezar
+            local quest = step.tasks[1].quest
+            local now = "Ahora: " .. step.title .. "."
+            step.sub = now .. "\n" .. step.detail:match("^[^\n]*") -- para qué misión es y si falta cogerla
+            step.detail = now .. "\n" .. step.detail
+            step.title = "Completa " .. Quoted(quest)
+        end
+    end
 end
 
 -- Metros hasta el paso o, si está en otra zona, su nombre
@@ -154,44 +184,8 @@ local function WhereText(step, continent, x, y, map)
     return ns.MapName(spot.map) or spot.zone or ""
 end
 
----------------------------------------------------------------------
--- Pasos hechos
----------------------------------------------------------------------
--- Se guardan para que el recuento siga tras un /reload
-local function History()
-    local saved = DB().floatDone
-    if type(saved) ~= "table" or saved.dungeon ~= DB().floatDungeon or type(saved.list) ~= "table" then
-        saved = { dungeon = DB().floatDungeon, list = {} }
-        DB().floatDone = saved
-    end
-    return saved.list
-end
-
-local function WasDone(task)
-    if task.kind == "enter" then return ns.CurrentDungeon() == DB().floatDungeon end
-    local state = ns.State(task.quest)
-    if state == "done" then return true end
-    return task.kind ~= "turnin" and (state == "ready" or state == "active")
-end
-
--- Compara con los pasos de antes: los que ya no están, porque se han hecho, pasan al recuento
-local function UpdateHistory(old, new)
-    local list = History()
-    for i = #list, 1, -1 do -- si se abandona una misión, sus pasos vuelven a estar pendientes
-        if new.tasks[list[i].key] then table.remove(list, i) end
-    end
-    if not old or old.id ~= new.id then return end
-    for _, step in ipairs(steps) do
-        for _, task in ipairs(step.tasks) do
-            if not new.tasks[task.key] and WasDone(task) then
-                local title = step.title
-                if task.kind == "take" then title = "Cogida " .. Quoted(task.quest)
-                elseif task.kind == "turnin" then title = "Entregada " .. Quoted(task.quest) end
-                list[#list + 1] = { key = task.key, title = title }
-            end
-        end
-    end
-end
+local progress     -- pasos de toda la mazmorra, hechos y por hacer (Route.Progress)
+local ShowProgress
 
 ---------------------------------------------------------------------
 -- Ventana
@@ -220,6 +214,7 @@ end
 local function ShowTooltip(owner, step)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:SetText(step.title)
+    if step.level then GameTooltip:AddLine("Misión de nivel " .. step.level, LevelColor(step.level)) end
     if step.elite then GameTooltip:AddLine("Misión de élite: mejor en grupo.", 1, 0.35, 0.25) end
     local task = step.tasks[1]
     if task.kind == "work" then
@@ -276,8 +271,12 @@ local function GetRow(i)
     b.Distance = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft, 1)
     b.Distance:SetPoint("TOPRIGHT", -6, -6)
     b.Distance:SetJustifyH("RIGHT")
+    -- el nivel, en una etiqueta y con todas las letras: el número de la izquierda es el del paso
+    b.LevelBack = Block(b, "BORDER", BACK[1], BACK[2], BACK[3])
+    b.LevelBack:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", 0, -3)
+    b.Level = Text(b, "GameFontHighlightSmall")
+    b.Level:SetPoint("LEFT", b.LevelBack, "LEFT", 5, 0)
     b.EliteBack = Block(b, "BORDER", RED[1], RED[2], RED[3])
-    b.EliteBack:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", 0, -3)
     b.Elite = Text(b, "GameFontHighlightSmall")
     b.Elite:SetPoint("LEFT", b.EliteBack, "LEFT", 5, 0)
     b.Elite:SetText("ÉLITE: mejor en grupo")
@@ -407,6 +406,13 @@ function Float.Flight()
     local first, second = plan and plan.legs[1], plan and plan.legs[2]
     if ready and second and second.kind == "fly" then return second, ready, first.node end
     return nil, ready
+end
+
+-- Para la ventana de comparar viajes: el paso actual, o nil
+function Float.Goal()
+    local step = win and win:IsShown() and not (data and data.within) and steps[1]
+    if not step then return nil end
+    return { key = step.key, title = step.title, points = step.points, prefer = plan and planKey == step.key and plan.choice or nil }
 end
 
 local function RequestPlan()
@@ -540,10 +546,40 @@ local function Create()
         Place()
     end)
     Style.Wood(win)
-    win.Name = Text(win, "GameFontNormal", WIDTH - 44, nil, 1)
+    win.Name = Text(win, "GameFontNormal", WIDTH - 66, nil, 1)
     win.Name:SetPoint("TOPLEFT", 11, -9)
     win.Step = Text(win, "GameFontHighlightSmall", WIDTH - 22, nil, 1)
     win.Step:SetPoint("TOPLEFT", 11, -57)
+    -- al pasar el ratón por el contador, el histórico: qué misiones están hechas y por dónde van las demás
+    win.Track = CreateFrame("Frame", nil, win)
+    win.Track:SetPoint("TOPLEFT", 11, -55)
+    win.Track:SetSize(WIDTH - 22, 26)
+    win.Track:EnableMouse(true)
+    win.Track:RegisterForDrag("LeftButton")
+    win.Track:SetScript("OnDragStart", function() win:GetScript("OnDragStart")(win) end)
+    win.Track:SetScript("OnDragStop", function() win:GetScript("OnDragStop")(win) end)
+    win.Track:SetScript("OnEnter", function(self)
+        if not progress or progress.working or not data and win.Step:GetText() == "" then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(("Pasos hechos: %d de %d"):format(progress.done, progress.total))
+        GameTooltip:AddLine("Cada misión: cogerla, completar sus objetivos y entregarla.", 0.6, 0.6, 0.6)
+        local shown, MAX = 0, 35
+        for _, finished in ipairs({ false, true }) do -- primero, lo que queda
+            for _, quest in ipairs(progress.quests) do
+                if (quest.done == quest.total) == finished then
+                    shown = shown + 1
+                    if shown <= MAX then
+                        local c = finished and 0.66 or quest.done > 0 and 1 or 0.6
+                        GameTooltip:AddDoubleLine((finished and TICKED or "") .. ns.Title(quest.id) .. Part(quest.id), quest.done .. "/" .. quest.total,
+                            c, finished and 1 or c, finished and 0.54 or c, c, finished and 1 or c, finished and 0.54 or c)
+                    end
+                end
+            end
+        end
+        if shown > MAX then GameTooltip:AddLine(("y %d más"):format(shown - MAX), 0.6, 0.6, 0.6) end
+        GameTooltip:Show()
+    end)
+    win.Track:SetScript("OnLeave", function() GameTooltip:Hide() end)
     win.Bar = Style.Bar(win, WIDTH - 22, 6)
     win.Bar:SetPoint("TOPLEFT", 11, -73)
     win.Count = Text(win, "GameFontHighlightSmall", WIDTH - 22, nil, 2)
@@ -574,6 +610,19 @@ local function Create()
     local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -1, -1)
     close:SetScript("OnClick", function() Float.Hide() end)
+    local compare = CreateFrame("Button", nil, win)
+    compare:SetSize(18, 18)
+    compare:SetPoint("TOPRIGHT", -32, -7)
+    compare:SetNormalTexture(Style.ICONS .. "INV_Misc_Map_01")
+    compare:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    compare:SetScript("OnClick", function() ns.Compare.Toggle() end)
+    compare:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Comparar viajes")
+        GameTooltip:AddLine("Todas las formas de llegar al paso actual y cuánto se tarda en cada una.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    compare:SetScript("OnLeave", function() GameTooltip:Hide() end)
     win.Scroll, win.List = Style.Scroll(win, WIDTH - 2 * PAD)
     win.Scroll:SetPoint("TOPLEFT", PAD, -HEAD_H)
     win.Empty = Text(win, "GameFontHighlightSmall", WIDTH - 24)
@@ -632,6 +681,9 @@ local function Create()
         if #steps == 0 or tick < TICK then return end
         tick = 0
         UpdateDistances()
+        local walking = plan and planKey == steps[1].key and not riding and plan.legs[1]
+        walking = walking and walking.kind == "walk" and walking or nil
+        Travel.WatchPace(walking, walking and planKey .. (walking.text or ""))
         local flying = UnitOnTaxi and UnitOnTaxi("player") or false
         if travel >= (riding and 1 or PLAN_EVERY) or not plannedAt or flying ~= wasFlying then
             travel = 0
@@ -781,10 +833,14 @@ local function Layout(width)
         b.Distance:SetWidth(room)
         b.Title:SetWidth(width - SIDE - 18 - room)
         local height = 5 + b.Title:GetStringHeight()
+        if step.level then b.LevelBack:SetSize(b.Level:GetStringWidth() + 10, 15) end
         if step.elite then
             b.EliteBack:SetSize(b.Elite:GetStringWidth() + 10, 15)
-            height = height + 18
+            b.EliteBack:ClearAllPoints()
+            if step.level then b.EliteBack:SetPoint("LEFT", b.LevelBack, "RIGHT", 4, 0)
+            else b.EliteBack:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", 0, -3) end
         end
+        if step.level or step.elite then height = height + 18 end
         local sub = b.Sub:GetText()
         if sub and sub ~= "" then
             b.Sub:SetWidth(width - SIDE - 12)
@@ -823,19 +879,33 @@ Float.Fit = Fit
 
 local shownKey -- el paso que se enseñaba el primero
 
+-- «Paso 38 de 40 · 11 de 12 misiones» y la barra, con toda la mazmorra
+local MAX_CELLS = 40
+function ShowProgress()
+    local p = progress
+    if p.working then
+        win.Step:SetText("Contando los pasos…")
+        win.Bar:Hide()
+        return
+    end
+    win.Step:SetText(("%s %d de %d · %d de %d misiones"):format(p.done < p.total and "Paso" or "Pasos:",
+        math.min(p.done + 1, p.total), p.total, p.questsDone, #p.quests))
+    local cells = math.min(p.total, MAX_CELLS)
+    local filled = p.total > 0 and math.floor(p.done / p.total * cells) or 0
+    win.Bar:Paint(cells, function(i)
+        return i <= filled and { 0.50, 0.86, 0.35 } or i == filled + 1 and { 1, 0.84, 0.42 } or { 0.05, 0.03, 0.02, 0.85 }
+    end)
+    win.Bar:Show()
+end
+
 local function Draw()
     if steps[1] and planKey ~= steps[1].key then plan, planKey, plannedAt, riding = nil, nil, nil, nil end
     local how = HowText()
     win.Empty:Hide()
     win.Scroll:Show()
-    win.Bar:Show()
-    local done = History()
-    local total = #done + #steps
     win.Name:SetText(data.name)
-    win.Step:SetText(("Paso %d de %d"):format(#done + 1, total))
-    win.Bar:Paint(total, function(i)
-        return i <= #done and { 0.50, 0.86, 0.35 } or i == #done + 1 and { 1, 0.84, 0.42 } or { 0.05, 0.03, 0.02, 0.85 }
-    end)
+    ShowProgress()
+    local number, numbers = progress.done + 1, {}
     win.Count:SetText(CountText())
 
     local continent, x, y = Route.Player()
@@ -847,11 +917,20 @@ local function Draw()
         b.Fill:SetVertexColor(b.color[1], b.color[2], b.color[3])
         local side = now and GREEN or step.elite and RED or BACK -- en verde, al que vas
         b.Side:SetVertexColor(side[1], side[2], side[3], 1)
-        b.Number:SetText(#done + i)
+        local first = step.tasks[1]
+        local action = first.quest and first.kind .. first.quest -- entrar en la mazmorra no lleva número
+        if action and not numbers[action] then numbers[action], number = number, number + 1 end
+        b.Number:SetText(action and numbers[action] or "")
         b.Title:SetText(step.title)
         if b.Title.SetMaxLines then b.Title:SetMaxLines(now and 2 or 1) end
         b.where = WhereText(step, continent, x, y, map)
         b.Distance:SetText(b.where)
+        b.LevelBack:SetShown(step.level ~= nil)
+        b.Level:SetShown(step.level ~= nil)
+        if step.level then
+            b.Level:SetText("Nivel " .. step.level)
+            b.Level:SetTextColor(LevelColor(step.level))
+        end
         b.EliteBack:SetShown(step.elite == true)
         b.Elite:SetShown(step.elite == true)
         b.Sub:SetText(now and step.detail .. (how and "\n" .. how or "") or step.sub or "")
@@ -905,7 +984,7 @@ function Float.Refresh()
     ns.StartRelated() -- algunas son de otras zonas; al encontrarlas se vuelve a pintar
     ns.ClearCache()
     local old, new = data, Route.Build(id)
-    UpdateHistory(old, new)
+    progress = Route.Progress(new)
     UpdateQuests(id)
     note = LevelNote(id)
     local missing = Travel.MissingFlights()
@@ -917,6 +996,7 @@ function Float.Refresh()
         win.Name:SetText(dungeon.name)
         win.Count:SetText(WaitingText(new.waiting))
         ShowMessage(EmptyText(id))
+        if progress.total > 0 then ShowProgress() end
         return
     end
     -- mientras se calcula, sigue lo que había sin lo ya hecho: así la flecha no se queda sin destino

@@ -105,10 +105,15 @@ local function IsJunk(name)
     return false
 end
 
--- Están en los datos, pero sin nadie que las dé ni las recoja, y Questie también las descarta.
+-- Están en los datos, pero no en el juego: no consta nadie que las dé, y Questie también las descarta.
 -- Si alguna llega a estar en el diario, sale igualmente, como las que no constan en los datos.
 local UNUSED = {
     [94969] = true, [95056] = true, -- Krol'dok No More! (Alianza y Horda)
+    -- de la Temporada de Descubrimiento
+    [78916] = true, [78917] = true, -- The Heart of the Void (Cavernas de Brazanegra; Alianza y Horda)
+    [80324] = true, [80325] = true, -- The Mad King (Gnomeregan; Alianza y Horda)
+    [84555] = true, -- Nostro's Compendium (La Masacre)
+    [1318] = true, -- Unfinished Gordok Business (La Masacre): repetida, la buena es la 7703
 }
 
 local playerRace, playerClass, playerSide
@@ -887,6 +892,9 @@ local function LivesIn(npc, dungeon)
     end
     return home[dungeon]
 end
+
+-- Nombre de un personaje en el idioma del juego, para la macro de los jefes de QuestPlates
+function Module.NpcName(id) return Connect() and N.Get(id, "name") or nil end
 
 function Module.UnitObjectives(who)
     if not Connect() then return nil end

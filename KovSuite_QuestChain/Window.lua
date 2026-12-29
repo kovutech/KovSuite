@@ -1044,6 +1044,8 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         print("  /kqc flecha - muestra u oculta la flecha que lleva al paso actual")
         print("  /kqc color - elige el color y la opacidad de la flecha; /kqc color normal los deja como al principio")
         print("  /kqc marcar - marca también cada paso en Zygor, TomTom o el mapa")
+        print("  /kqc comparar - compara las formas de llegar al paso actual de la lista flotante")
+        print("  /kqc viajes - lo que ha aprendido de la velocidad de este personaje; /kqc viajes borrar lo olvida")
         print("  /kqc sonido - activa o quita el sonido al coger una misión de la lista flotante")
         print("  /kqc minimapa - muestra u oculta el botón de misiones del minimapa")
         print("  /kqc minimapa mazmorras - muestra u oculta el botón de mazmorras")
@@ -1062,6 +1064,18 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         ns.Clean.Toggle()
     elseif msg:lower() == "flotante" then
         ns.Float.Command()
+    elseif msg:lower() == "comparar" then
+        ns.Compare.Toggle()
+    elseif msg:lower() == "viajes" then
+        local t = ns.Travel.Learned()
+        Print("lo aprendido de los viajes de este personaje:")
+        print(t.flies + t.trips > 0 and ("  Vuelos: %.1f m/s (de serie, %d) · vuelos medidos: %d · trayectos con su tiempo exacto: %d"):format(
+            t.fly, t.base, t.flies, t.trips) or ("  Vuelos: ninguno medido todavía; se usan %d m/s"):format(t.base))
+        print(t.mount and ("  Montura: %.1f m/s, de los que aprovecha el %d %% · tramos medidos: %d"):format(
+            t.mount, t.pace * 100 + 0.5, t.paces) or "  Montura: sin medir; monta una vez")
+    elseif msg:lower() == "viajes borrar" then
+        ns.Travel.Forget()
+        Print("olvidado lo aprendido de los viajes de este personaje.")
     elseif msg:lower() == "sonido" then
         ns.Float.ToggleSound()
     elseif msg:lower() == "color" then
@@ -1076,6 +1090,7 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         DB().pos = nil
         ns.Float.ResetPosition()
         ns.Arrow.ResetPosition()
+        ns.Compare.ResetPosition()
         if win then PlaceWindow() end
     elseif msg:lower():match("^escala") then
         local value = tonumber(msg:match("%d+"))

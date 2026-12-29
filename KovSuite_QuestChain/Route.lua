@@ -11,6 +11,7 @@ ns.Route = Route
 local MAX_POINTS = 14      -- puntos por paso para calcular la ruta; de un enemigo pueden constar cientos
 local NO_PLACE = 400       -- segundos de un paso sin coordenadas: se deja para cuando no haya nada mejor
 local FRAME_MS = 4         -- tiempo máximo de cálculo por fotograma
+local DETOUR = 180         -- segundos que se pueden alargar en total los viajes de antes de entrar con lo que no hace falta para entrar
 local MAX_ROUNDS = 40      -- vueltas de mejora, por si acaso
 
 ---------------------------------------------------------------------
@@ -257,25 +258,79 @@ function Route.Build(id)
     end
     data.count = #all + (data.enter and 1 or 0)
     data.outer = { before = data.before, after = data.after }
+    -- required: lo que hace falta para entrar con todo, es decir, coger lo que se hace dentro y lo que lleva a ello
+    data.required = {}
+    local function Require(task)
+        if data.required[task.key] then return end
+        data.required[task.key] = true
+        for _, key in ipairs(task.after) do
+            if tasks[key] then Require(tasks[key]) end
+        end
+    end
+    for _, task in ipairs(all) do
+        if task.inside or task.kind == "take" and ns.WorkIn(task.quest, id) == "inside" then Require(task) end
+    end
     Defer(data)
     return data
 end
 
+-- Pasos de toda la mazmorra, también los que hiciste antes de abrir la lista: coger cada misión, completar sus
+-- objetivos (un solo paso) y entregarla, con las cadenas que llevan a ella. Entrar no cuenta.
+-- Devuelve { done, total, quests = { { id, done, total } }, questsDone, working (aún se buscan misiones) }
+function Route.Progress(data)
+    local counted = ns.DungeonProgress(data.id)
+    local result, seen = { done = 0, total = 0, quests = {}, questsDone = 0, working = counted.working }, {}
+    local left = {} -- a las que les queda algún objetivo
+    for _, task in pairs(data.tasks) do
+        if task.kind == "work" then left[task.quest] = true end
+    end
+    local function Add(id, past)
+        if seen[id] then return end
+        seen[id] = true
+        local state = ns.State(id)
+        if state == "never" and not past then return end
+        -- si hay objetivos lo dicen los datos, no el diario: así el total no cambia al avanzar
+        local quest = { id = id, done = 0, total = (left[id] or #WorkTasks(id, "", data.id) > 0) and 3 or 2 }
+        if past or state == "done" then quest.done = quest.total
+        elseif state == "ready" then quest.done = quest.total - 1
+        elseif state == "active" then quest.done = 1 end
+        result.quests[#result.quests + 1] = quest
+        result.done, result.total = result.done + quest.done, result.total + quest.total
+        if quest.done == quest.total then result.questsDone = result.questsDone + 1 end
+    end
+    local function AddChain(id)
+        for _, step in ipairs(ns.Path(id)) do Add(step.id, step.done) end
+        Add(id)
+    end
+    for _, id in ipairs(counted.quests or {}) do AddChain(id) end
+    local extra = {} -- las de la lista que no constan como de la mazmorra
+    for _, task in pairs(data.tasks) do
+        if task.quest and not seen[task.quest] and not extra[task.quest] then
+            extra[task.quest] = true
+            extra[#extra + 1] = task.quest
+        end
+    end
+    for _, id in ipairs(extra) do AddChain(id) end
+    return result
+end
+
 local function SameWho(a, b) return a.who and b.who and a.who.name == b.who.name and a.who.kind == b.who.kind end
 
--- Si queda algo por hacer dentro, lo que ya se completó allí se entrega al salir, con el resto.
--- Se entrega antes si abre algo de dentro, si hay que hablar igualmente con ese personaje o si lo has elegido tú (first).
+-- Si queda algo por hacer dentro, antes de entrar solo se entrega lo que hace falta para entrar (data.required). Lo demás se entrega
+-- al salir, con el resto, aunque se haya completado fuera (Tecnobot, a la puerta de Gnomeregan), y con ello lo que
+-- abra. Lo mismo con las continuaciones (hablar con alguien o llevarle algo).
+-- Excepciones: ya se puede entregar y hay que hablar igualmente con ese personaje, o lo has elegido tú (first).
 function Defer(data, first)
     data.before, data.after = data.outer.before, data.outer.after
     if #data.inside == 0 then return end
     local tasks, defer = data.tasks, {}
-    -- ¿Es una de las que se dejan o depende de alguna? only: mira solo esa
-    local function Moves(task, only, seen)
-        if only and task.key == only or not only and defer[task.key] then return true end
+    -- ¿Es una de las que se dejan o depende de alguna?
+    local function Moves(task, seen)
+        if defer[task.key] then return true end
         if seen[task.key] then return false end
         seen[task.key] = true
         for _, key in ipairs(task.after) do
-            if tasks[key] and Moves(tasks[key], only, seen) then return true end
+            if tasks[key] and Moves(tasks[key], seen) then return true end
         end
         return false
     end
@@ -287,23 +342,21 @@ function Defer(data, first)
         end
     end
     for _, task in ipairs(data.before) do
-        if task.kind == "turnin" and task.key ~= first and ns.State(task.quest) == "ready"
-            and not task.anywhere and ns.WorkIn(task.quest, data.id) == "inside" then
-            local opens = false
-            for _, other in ipairs(data.inside) do opens = opens or Moves(other, task.key, {}) end
-            defer[task.key] = not opens or nil
+        if task.key ~= first and not task.anywhere and (task.kind == "turnin" or ns.IsFollowUp(task.quest, data.id)) then
+            defer[task.key] = not data.required[task.key] or nil
         end
     end
     local before, after, changed
     repeat
         before, after, changed = {}, {}, false
         for _, task in ipairs(data.before) do
-            local list = Moves(task, nil, {}) and after or before
+            local list = Moves(task, {}) and after or before
             list[#list + 1] = task
         end
         for _, task in ipairs(after) do
             for _, other in ipairs(before) do
-                if defer[task.key] and SameWho(task, other) then defer[task.key], changed = nil, true end
+                -- si aún hay que completarla, obligaría a volver con él antes de entrar
+                if defer[task.key] and Route.IsFree(data, task) and SameWho(task, other) then defer[task.key], changed = nil, true end
             end
         end
     until not changed
@@ -457,6 +510,73 @@ local function Order(list, start, first, Pause)
     return best, bestCost
 end
 
+-- Antes de entrar no se hacen viajes que no hagan falta para entrar: lo demás se queda en data.before solo si pilla
+-- de camino, y si no, pasa a data.after. previous: el orden que se seguía, para no ir cambiando de idea.
+local function DropDetours(data, start, first, previous, Pause)
+    local base, optional, placed, was = {}, {}, {}, {}
+    for _, task in ipairs(data.before) do
+        if data.required[task.key] or task.key == first then base[#base + 1], placed[task.key] = task, true
+        else optional[#optional + 1] = task end
+    end
+    if #optional == 0 then return end
+    for _, key in ipairs(previous or {}) do
+        if key == "enter" then break end
+        was[key] = true
+    end
+    local inBefore = {}
+    for _, task in ipairs(data.before) do inBefore[task.key] = true end
+    local route = Order(base, start, first, Pause)
+    route[#route + 1] = data.enter
+    local total, spent = Total(route, start), 0
+
+    -- Lo que se alarga el viaje al añadirlo y dónde queda mejor. nil: aún no se puede
+    local function Cheapest(task)
+        local from = first and route[1].key == first and 2 or 1
+        for _, key in ipairs(task.after) do
+            if inBefore[key] then
+                if not placed[key] then return nil end
+                for i, other in ipairs(route) do
+                    if other.key == key then from = math.max(from, i + 1) end
+                end
+            end
+        end
+        if task.kind == "turnin" then -- solo si se pasa igualmente por ese personaje
+            local meets = false
+            for _, other in ipairs(route) do meets = meets or SameWho(task, other) end
+            if not meets then return nil end
+        end
+        local best, at
+        for i = from, #route do
+            table.insert(route, i, task)
+            local cost = Total(route, start) - total
+            table.remove(route, i)
+            if not best or cost < best then best, at = cost, i end
+        end
+        return best, at
+    end
+    while true do
+        local pick, cost, at
+        for i, task in ipairs(optional) do
+            local extra, where = Cheapest(task)
+            if extra and spent + extra <= (was[task.key] and DETOUR * 1.5 or DETOUR) and (not cost or extra < cost) then
+                pick, cost, at = i, extra, where
+            end
+            Pause()
+        end
+        if not pick then break end
+        local task = table.remove(optional, pick)
+        table.insert(route, at, task)
+        placed[task.key], total, spent = true, total + cost, spent + math.max(cost, 0)
+    end
+    local before, after = {}, {}
+    for _, task in ipairs(data.before) do
+        local list = placed[task.key] and before or after
+        list[#list + 1] = task
+    end
+    for _, task in ipairs(data.after) do after[#after + 1] = task end
+    data.before, data.after = before, after
+end
+
 -- Lo de dentro no tiene posición: en el orden de las cadenas, sin separar lo de un mismo sitio o misión
 local function OrderInside(data)
     local left, order, waitingOut, done = {}, {}, {}, {}
@@ -530,6 +650,7 @@ function Route.Solve(data, first, previous, done)
         end
         local matrix, start = ns.Travel.Matrix(tasks, Pause), START
         legs, Seconds = {}, matrix
+        if data.enter then DropDetours(data, start, first, previous, Pause) end
         local before, cost = Order(data.before, start, first, Pause)
         if previous and #data.before > 0 and not (first and before[1] and before[1].key == first) then
             local kept, used = {}, {}

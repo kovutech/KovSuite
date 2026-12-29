@@ -13,7 +13,8 @@ ns.Travel = Travel
 local floor, sqrt, abs, min, max, huge = math.floor, math.sqrt, math.abs, math.min, math.max, math.huge
 
 local RUN = 7                -- metros por segundo a pie
-local FLY = 30               -- y en vuelo: medido en 22 vuelos
+local FLY = 30               -- y en vuelo: medido en 22 vuelos. Solo hasta que se mide el del personaje
+local PACE = 0.9             -- parte de la velocidad de la montura que se aprovecha; también se aprende
 local BOARD = 15             -- segundos que se van en hablar con el maestro de vuelo
 local DETOUR = 1.8           -- lo que se alarga de media un camino que no se ha podido calcular
 local NEAR, FAR = 4500, 14000 -- hasta dónde se busca camino a pie: desde cada paso y desde el personaje
@@ -29,7 +30,8 @@ local UNREACHABLE = 3000     -- segundos: no se sabe llegar
 ---------------------------------------------------------------------
 local function Clean(value) return value ~= nil and not (issecretvalue and issecretvalue(value)) end
 
--- { known = { [ID de vuelo] = true }, read = { [continente] = se ha visto su mapa de vuelos }, bind = { continente, x, y, nombre }, mount }
+-- { known = { [ID de vuelo] = true }, read = { [continente] = se ha visto su mapa de vuelos }, bind = { continente, x, y, nombre }, mount,
+--   fly = metros por segundo en vuelo, flies = vuelos medidos, trips = { ["origen:destino"] = segundos }, pace, paces = tramos medidos }
 local function Mine()
     local all = DB().travel
     if type(all) ~= "table" then
@@ -161,7 +163,22 @@ function Travel.MissingFlights(points)
 end
 
 local function Speed()
-    return max(RUN, (Mine().mount or 0) * 0.9)
+    return max(RUN, (Mine().mount or 0) * (Mine().pace or PACE))
+end
+
+local function FlySpeed() return Mine().fly or FLY end
+
+-- Clave de un trayecto: con los números de vuelo del juego, que no cambian al regenerar la red
+local function TripKey(from, to)
+    local a, b = ns.TravelNet.nodes[from], ns.TravelNet.nodes[to]
+    return a and b and a[5] and b[5] and a[5] .. ":" .. b[5] or nil
+end
+
+-- Segundos en el aire: lo que tardó la última vez este personaje o, si no lo ha hecho, según su velocidad
+local function FlightTime(from, to, metres)
+    local trips = Mine().trips
+    local key = trips and TripKey(from, to)
+    return key and trips[key] or metres / FlySpeed()
 end
 
 local function WatchSpeed()
@@ -453,7 +470,7 @@ local function Network(Pause)
         end
     end
     for _, i in ipairs(list) do
-        for j, metres in pairs(fly[i]) do Put(i, j, metres / FLY + BOARD, "fly") end
+        for j, metres in pairs(fly[i]) do Put(i, j, FlightTime(i, j, metres) + BOARD, "fly") end
     end
     for _, ride in ipairs(data.rides) do Put(ride[1], ride[2], ride[4] + ride[5], ride[3]) end
     for _, k in ipairs(list) do
@@ -594,7 +611,7 @@ local function Legs(network, first, last, startWalk, endWalk)
             walked = (walked or 0) + network.time[from][to]
         else
             local a, b = NodeSpot(from), NodeSpot(to)
-            local seconds = how == "fly" and network.fly[from][to] / FLY + BOARD or network.time[from][to]
+            local seconds = how == "fly" and FlightTime(from, to, network.fly[from][to]) + BOARD or network.time[from][to]
             legs[#legs + 1] = { kind = "walk", seconds = walked or 0, spot = a, node = from,
                 text = how == "fly" and "Habla con el maestro de vuelo de " .. a.name or RIDES[how][2] .. a.name }
             legs[#legs + 1] = { kind = how, seconds = seconds, spot = b, node = to,
@@ -627,6 +644,21 @@ local function BestVia(network, from, to, prefix, prefer)
         function() return Legs(network, first, last, near[first], goal[last]) end, prefix .. first .. ":" .. last
 end
 
+-- Viajar con la piedra de hogar: segundos y función que da los tramos. nil: no está lista o no se sabe adónde lleva.
+local function ViaHearth(network, goal, Pause)
+    local home, bind = BindEnd(Pause)
+    if not home then return nil end
+    local onFoot = BestWalk(home, goal)
+    onFoot = onFoot and onFoot / network.speed or huge
+    local fromHome, BuildHome = BestVia(network, home, goal, "home:")
+    local ride = BuildHome and fromHome + SAVES < onFoot
+    return (ride and fromHome or onFoot) + HEARTH_TIME, function()
+        local legs = ride and BuildHome() or { { kind = "walk", final = true, seconds = onFoot } }
+        table.insert(legs, 1, { kind = "hearth", seconds = HEARTH_TIME, text = "Usa la piedra de hogar (" .. bind[4] .. ")" })
+        return legs
+    end
+end
+
 local function MakePlan(points, prefer, Pause)
     local continent, x, y = ns.Route.Player()
     if not (continent and (ns.TravelMap[continent] or points[1].continent == continent)) then return nil end
@@ -647,18 +679,8 @@ local function MakePlan(points, prefer, Pause)
     local seconds, Build, choice = BestVia(network, start, goal, "via:", prefer)
     if Build then Offer(choice, seconds, SAVES, Build) end
 
-    local home, bind = BindEnd(Pause)
-    if home then
-        local onFoot = BestWalk(home, goal)
-        onFoot = onFoot and onFoot / network.speed or huge
-        local fromHome, BuildHome = BestVia(network, home, goal, "home:")
-        local ride = BuildHome and fromHome + SAVES < onFoot
-        Offer("hearth", (ride and fromHome or onFoot) + HEARTH_TIME, HEARTH_SAVES, function()
-            local legs = ride and BuildHome() or { { kind = "walk", final = true, seconds = onFoot } }
-            table.insert(legs, 1, { kind = "hearth", seconds = HEARTH_TIME, text = "Usa la piedra de hogar (" .. bind[4] .. ")" })
-            return legs
-        end)
-    end
+    local homeTime, BuildHome = ViaHearth(network, goal, Pause)
+    if homeTime then Offer("hearth", homeTime, HEARTH_SAVES, BuildHome) end
     plan.legs, plan.Build = plan.Build(), nil
     local leg = plan.legs[1]
     if leg.final then
@@ -667,6 +689,106 @@ local function MakePlan(points, prefer, Pause)
         leg.guide = End({ leg.spot }, FAR, true, Pause, true)
     end
     return plan
+end
+
+---------------------------------------------------------------------
+-- Comparar todas las formas de llegar (Compare.lua)
+---------------------------------------------------------------------
+local ROUTES = 5 -- viajes distintos en transporte que se enseñan
+
+-- Lo que distingue un viaje de otro: en qué se va y entre qué puntos
+local function Signature(legs)
+    local parts = {}
+    for i, leg in ipairs(legs) do
+        if leg.kind ~= "walk" then parts[#parts + 1] = leg.kind .. (legs[i - 1] and legs[i - 1].node or "") .. ">" .. (leg.node or "") end
+    end
+    return table.concat(parts, " ")
+end
+
+-- De dónde sale el tiempo de cada tramo
+local function Explain(network, legs)
+    local title = {}
+    for i, leg in ipairs(legs) do
+        local from = legs[i - 1] and legs[i - 1].node
+        if leg.kind == "walk" then
+            if leg.seconds then leg.why = ("%d m a %.1f m/s"):format(leg.seconds * network.speed + 0.5, network.speed) end
+        elseif leg.kind == "fly" then
+            local metres, key, trips = network.fly[from][leg.node], TripKey(from, leg.node), Mine().trips
+            local known = key and trips and trips[key]
+            leg.why = (known and ("%d s, lo que tardaste la última vez"):format(known + 0.5)
+                or ("%d m de vuelo a %.1f m/s"):format(metres + 0.5, FlySpeed())) .. (", más %d s de hablar con el maestro"):format(BOARD)
+            title[#title + 1] = "vuelo a " .. leg.spot.name
+        elseif leg.kind == "hearth" then
+            leg.why = "lanzarla y la pantalla de carga"
+            title[#title + 1] = "piedra de hogar"
+        else
+            for _, ride in ipairs(ns.TravelNet.rides) do
+                if ride[1] == from and ride[2] == leg.node and ride[3] == leg.kind then
+                    leg.why = ("%d s de viaje, más %d s de espera media"):format(ride[4], ride[5])
+                end
+            end
+            title[#title + 1] = (leg.kind == "boat" and "barco a " or leg.kind == "zeppelin" and "zepelín a " or "tranvía a ") .. leg.spot.name
+        end
+    end
+    local text = table.concat(title, " + ")
+    return text ~= "" and text:sub(1, 1):upper() .. text:sub(2) or "Por tierra"
+end
+
+local function MakeComparison(points, prefer, Pause)
+    local plan = MakePlan(points, prefer, Pause)
+    if not plan then return nil end
+    local continent, x, y = ns.Route.Player()
+    if not continent then return nil end
+    local network, goal = Network(Pause), End(points, FAR, true, Pause, true)
+    local start = End({ { continent = continent, wx = x, wy = y } }, FAR, false, Pause)
+    local options, seen = {}, {}
+    local function Add(seconds, legs, margin)
+        local mark = Signature(legs)
+        if seen[mark] or seconds >= huge then return false end
+        seen[mark] = true
+        options[#options + 1] = { seconds = seconds, legs = legs, margin = margin }
+        return true
+    end
+    -- la elegida, la primera: así sale aunque no esté entre las mejores
+    local function Margin(choice) return choice == "walk" and 0 or choice == "hearth" and HEARTH_SAVES or SAVES end
+    if Add(plan.seconds, plan.legs, Margin(plan.choice)) then options[1].chosen = true end
+    local metres, real = Walk(goal, continent, x, y)
+    if metres then
+        Add(metres / network.speed, { { kind = "walk", final = true, seconds = metres / network.speed } }, 0)
+        for _, option in ipairs(options) do
+            if Signature(option.legs) == "" and not real then
+                option.note = "Distancia estimada: no se ha podido calcular el camino, así que es la línea recta con un 80 % más."
+            end
+        end
+    end
+    local all, near, last = {}, ToNodes(network, start), ToNodes(network, goal)
+    for i, a in pairs(near) do
+        for j, b in pairs(last) do
+            local t = i ~= j and network.time[i][j]
+            if t then all[#all + 1] = { a + t + b, i, j } end
+        end
+    end
+    table.sort(all, function(a, b) return a[1] < b[1] end)
+    local added = 0
+    for _, via in ipairs(all) do
+        if added >= ROUTES then break end
+        local legs = Legs(network, via[2], via[3], near[via[2]], last[via[3]])
+        if Signature(legs) ~= "" and Add(via[1], legs, SAVES) then added = added + 1 end
+        Pause()
+    end
+    local homeTime, BuildHome = ViaHearth(network, goal, Pause)
+    if homeTime then Add(homeTime, BuildHome(), HEARTH_SAVES) end
+    table.sort(options, function(a, b) return a.seconds < b.seconds end)
+    for _, option in ipairs(options) do
+        option.title = Explain(network, option.legs)
+        if not option.chosen and option.seconds < plan.seconds then
+            option.note = option.margin == HEARTH_SAVES and "Es más rápida, pero la piedra solo se gasta si ahorra al menos 3 min."
+                or "Es más rápida, pero por tan poco que no compensa cambiar."
+        end
+    end
+    local info = { speed = network.speed, fly = FlySpeed() }
+    if not homeTime then info.hearth = "Piedra de hogar: no se compara, porque no está lista o no se sabe adónde lleva." end
+    return { options = options, info = info }
 end
 
 ---------------------------------------------------------------------
@@ -685,13 +807,12 @@ worker:SetScript("OnUpdate", function(self)
     finish(result)
 end)
 
--- Llama a done(plan), con nil si ahora mismo no se puede calcular. prefer: plan.choice del que se sigue.
-function Travel.Plan(points, prefer, done)
+local function Run(Make, points, prefer, done)
     if #points == 0 then done(nil) return end
     finish = done
     job = coroutine.create(function()
         local clock = debugprofilestop()
-        return MakePlan(points, prefer, function()
+        return Make(points, prefer, function()
             if debugprofilestop() - clock > FRAME_MS then
                 coroutine.yield()
                 clock = debugprofilestop()
@@ -700,6 +821,12 @@ function Travel.Plan(points, prefer, done)
     end)
     worker:Show()
 end
+
+-- Llama a done(plan), con nil si ahora mismo no se puede calcular. prefer: plan.choice del que se sigue.
+function Travel.Plan(points, prefer, done) Run(MakePlan, points, prefer, done) end
+
+-- Igual, con todas las formas de llegar: { options = { { title, seconds, legs, chosen, note } }, info }
+function Travel.Compare(points, prefer, done) Run(MakeComparison, points, prefer, done) end
 
 function Travel.Busy() return job ~= nil end
 
@@ -768,14 +895,105 @@ end
 -- En vuelo
 ---------------------------------------------------------------------
 -- El vuelo que se ha elegido se guarda con su hora de salida, para que siga bien tras un /reload:
--- flight = { to = punto de la red, yards = recorrido, at = hora de salida }
-local started, sample, rate = nil, nil, FLY
+-- flight = { from, to = puntos de la red, yards = recorrido, at = hora de salida }
+local started, sample, rate = nil, nil, nil -- rate: metros por segundo de este vuelo; nil, aún sin calcular
 
 local function Aloft() return UnitOnTaxi and UnitOnTaxi("player") or false end
 
+---------------------------------------------------------------------
+-- Aprender de los viajes de este personaje
+---------------------------------------------------------------------
+local MEASURE = 5            -- la media se hace con los últimos viajes: cada uno nuevo pesa como mínimo 1/5
+local FLY_MIN, FLY_MAX = 15, 90 -- fuera de aquí, la medida no vale
+local CHANGED = 0.08         -- el mismo trayecto con esta diferencia: ha cambiado la velocidad del vuelo
+local AT_LANDING = 120       -- metros del destino a los que se da el vuelo por terminado (y no bajado antes)
+
+local function LearnFlight(flight, seconds)
+    local mine, key = Mine(), flight.from and TripKey(flight.from, flight.to)
+    if not key or seconds < 10 then return end
+    local speed = flight.yards and flight.yards / seconds
+    if speed and (speed < FLY_MIN or speed > FLY_MAX) then return end
+    mine.trips = mine.trips or {}
+    local before = mine.trips[key]
+    if before and abs(seconds / before - 1) > CHANGED then
+        -- otra montura voladora o una mejora: lo medido con la de antes ya no sirve
+        mine.trips, mine.fly, mine.flies = {}, speed, speed and 1 or nil
+    elseif speed then
+        -- la primera se promedia con la velocidad de serie, para que un vuelo raro no lo cambie todo
+        local n = (mine.flies or 0) + 1
+        mine.fly, mine.flies = FlySpeed() + (speed - FlySpeed()) / min(n + 1, MEASURE), n
+    end
+    mine.trips[key] = seconds
+    version = version + 1 -- se rehace la red con lo aprendido
+end
+
+-- Cronometra un vuelo desde que despega. Tras un /reload a medias no se mide.
+local function TimeFlight(flight)
+    local from = GetTime()
+    local function Watch()
+        if Mine().flight ~= flight then return end -- ha empezado otro
+        if Aloft() then C_Timer.After(0.2, Watch) return end
+        local seconds, goal = GetTime() - from, ns.TravelNet.nodes[flight.to]
+        local continent, x, y = ns.Route.Player()
+        if continent == goal[1] and (goal[2] - x) ^ 2 + (goal[3] - y) ^ 2 < AT_LANDING ^ 2 then LearnFlight(flight, seconds) end
+    end
+    Watch()
+end
+
+local PACE_METRES = 600      -- camino mínimo para medir; el terreno va por casillas de 33 m
+local PACE_MIN, PACE_MAX = 0.6, 1
+local PACE_STOP = 3          -- segundos parado que anulan la medida
+local ride                   -- { key, left, at, last, stopped, mount }
+
+-- Compara lo que se avanza de verdad por el camino calculado con la velocidad de la montura. Se llama a
+-- menudo con el tramo a pie en el que estás; key cambia con el destino. leg = nil: no se está midiendo.
+function Travel.WatchPace(leg, key)
+    local now = GetTime()
+    if ride and leg and ride.key == key and now - ride.last < 1 then return end
+    local mount = Mine().mount
+    local speed = leg and leg.guide and mount and IsMounted and IsMounted() and not Aloft()
+        and not UnitAffectingCombat("player") and GetUnitSpeed and GetUnitSpeed("player")
+    if not speed or not Clean(speed) then ride = nil return end
+    local continent, x, y = ns.Route.Player()
+    local left, real
+    if continent then left, real = Walk(leg.guide, continent, x, y) end
+    if not left or not real then ride = nil return end
+    if not ride or ride.key ~= key or ride.mount ~= mount or now - ride.last > 5 then
+        ride = { key = key, left = left, at = now, last = now, stopped = 0, mount = mount }
+        return
+    end
+    ride.stopped = speed > 0 and 0 or ride.stopped + now - ride.last
+    ride.last = now
+    if ride.stopped >= PACE_STOP or left > ride.left + 100 then ride = nil return end -- parado, o yendo a otro sitio
+    if ride.left - left < PACE_METRES then
+        if now - ride.at > PACE_METRES / (mount * PACE_MIN) * 1.5 then ride = nil end -- no va hacia allí
+        return
+    end
+    local pace, mine = (ride.left - left) / (now - ride.at) / mount, Mine()
+    ride = nil
+    if pace < PACE_MIN or pace > PACE_MAX + 0.1 then return end
+    local n = (mine.paces or 0) + 1
+    local old = mine.pace or PACE
+    mine.pace, mine.paces = min(old + (pace - old) / min(n + 3, 8), PACE_MAX), n
+end
+
+-- Para /kqc viajes: lo que se ha aprendido de este personaje
+function Travel.Learned()
+    local mine, trips = Mine(), 0
+    for _ in pairs(mine.trips or {}) do trips = trips + 1 end
+    return { fly = FlySpeed(), flies = mine.flies or 0, trips = trips, base = FLY,
+             mount = mine.mount, pace = mine.pace or PACE, paces = mine.paces or 0 }
+end
+
+function Travel.Forget()
+    local mine = Mine()
+    mine.fly, mine.flies, mine.trips, mine.pace, mine.paces = nil, nil, nil, nil, nil
+    ride, version = nil, version + 1
+end
+
 local function OnTakeTaxi(slot)
     local mine, from, to = Mine(), nil, nil
-    mine.flight, started, sample, rate = nil, nil, nil, FLY
+    mine.flight, started, sample, rate = nil, nil, nil, nil
     local name, side = TaxiNodeName(slot), Side()
     if not Clean(name) then return end
     for i, node in ipairs(ns.TravelNet.nodes) do
@@ -786,12 +1004,13 @@ local function OnTakeTaxi(slot)
         end
     end
     if not to then return end
-    local flight = { to = to, yards = net and from and net.fly[from] and net.fly[from][to] or nil }
+    local flight = { from = from, to = to, yards = net and from and net.fly[from] and net.fly[from][to] or nil }
     local tries = 0
     local function Watch() -- hasta que despega
         tries = tries + 1
         if Aloft() then
             flight.at, started, mine.flight = time(), GetTime(), flight
+            TimeFlight(flight)
             if ns.Float then ns.Float.OnTakeOff() end
         elseif tries < 50 then
             C_Timer.After(0.2, Watch)
@@ -805,7 +1024,7 @@ if TakeTaxiNode and hooksecurefunc then hooksecurefunc("TakeTaxiNode", OnTakeTax
 function Travel.CurrentFlight()
     local flight = Aloft() and Mine().flight
     if not (flight and flight.at and ns.TravelNet.nodes[flight.to]) then return nil end
-    if time() - flight.at > (flight.yards or 15000) / FLY + 60 then return nil end -- es de otro día
+    if time() - flight.at > (flight.yards or 15000) / min(FlySpeed(), FLY) + 60 then return nil end -- es de otro día
     local spot = NodeSpot(flight.to)
     return { kind = "fly", spot = spot, node = flight.to, text = "Vuelas a " .. spot.name }
 end
@@ -814,14 +1033,19 @@ end
 function Travel.FlightLeft(spot, continent, x, y)
     if continent ~= spot.continent then return nil end
     local straight, now = sqrt((spot.wx - x) ^ 2 + (spot.wy - y) ^ 2), GetTime()
-    -- hay una mejora que hace los vuelos un 20 % más rápidos: se nota en la velocidad
+    local flight = Mine().flight
+    if not rate then
+        local known = flight and flight.from and flight.yards and FlightTime(flight.from, flight.to, flight.yards)
+        rate = known and known > 0 and flight.yards / known or FlySpeed()
+    end
+    -- si va más rápido de lo que se sabía (otra montura, una mejora), se nota en la velocidad
     if not sample then sample = { now, x, y }
     elseif now - sample[1] >= 2 then
         local speed = sqrt((x - sample[2]) ^ 2 + (y - sample[3]) ^ 2) / (now - sample[1])
-        if speed > FLY * 1.1 and speed < FLY * 1.6 then rate = FLY * 1.2 end
+        if speed > rate * 1.1 and speed < FLY_MAX then rate = speed end
         sample = { now, x, y }
     end
-    local left, flight = straight, Mine().flight
+    local left = straight
     if flight and flight.at and flight.yards and NodeSpot(flight.to) == spot then
         started = started or now - (time() - flight.at)
         left = max(straight, flight.yards - (now - started) * rate)
