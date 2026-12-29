@@ -11,15 +11,17 @@
 --      sabe, porque lo dice él, si la unidad es de una misión tuya. El objetivo lo busca o lo deduce
 --      QuestChain con sus datos (Module.UnitObjectives); si no puede, sale "!" sin progreso.
 --
--- Además, dentro de mazmorras y bandas dibuja una X grande sobre la placa de los jefes. No es la marca
--- del juego: SetRaidTarget está protegida y un addon no puede ponerla solo. La nuestra solo la ves tú.
+-- Además, dentro de mazmorras y bandas marca la placa de los jefes con un cartel, una flecha y un borde. Solo
+-- lo ves tú. El juego no siempre dice quién es jefe: para eso está la macro de BossMacro.lua.
+
+local _, ns = ...
 
 local DEFAULTS = {
     enabled = true,
     size = 16,             -- tamaño del icono
     anchor = "RIGHT",      -- LEFT, RIGHT, TOP, BOTTOM o CENTER respecto a la barra de vida
     x = 0, y = 0,          -- desplazamiento extra en píxeles desde ese anclaje
-    bosses = true,         -- X sobre los jefes, en mazmorras y bandas
+    bosses = true,         -- marca de los jefes, en mazmorras y bandas
     showComplete = false,  -- marcar también unidades cuya misión ya está completa
     layout = 0,            -- versión de la disposición (migración de ajustes)
     minimap = true, minimapAngle = 275, -- botón del minimapa y su sitio
@@ -590,10 +592,51 @@ local function HidePlate(plate)
 end
 
 ---------------------------------------------------------------------
--- X sobre los jefes
+-- Marca de los jefes
 ---------------------------------------------------------------------
-local BOSS_ICON = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_7"
 local bossMarks = {} -- [placa] = frame
+
+-- Los cuatro lados del borde dorado: dos esquinas de cada uno, respecto a la barra de vida
+local BORDER = {
+    { "BOTTOMLEFT", "TOPLEFT", -3, 0, "TOPRIGHT", "TOPRIGHT", 3, 3 },
+    { "TOPLEFT", "BOTTOMLEFT", -3, 0, "BOTTOMRIGHT", "BOTTOMRIGHT", 3, -3 },
+    { "TOPRIGHT", "TOPLEFT", 0, 0, "BOTTOMLEFT", "BOTTOMLEFT", -3, 0 },
+    { "TOPLEFT", "TOPRIGHT", 0, 0, "BOTTOMRIGHT", "BOTTOMRIGHT", 3, 0 },
+}
+
+-- Cartel «JEFE», flecha que sube y baja y borde de la barra
+local function CreateBossMark(plate)
+    local f = CreateFrame("Frame", nil, plate)
+    f:SetFrameLevel(plate:GetFrameLevel() + 11)
+    f:SetSize(84, 28)
+    f.Edge = f:CreateTexture(nil, "BACKGROUND")
+    f.Edge:SetAllPoints()
+    f.Edge:SetColorTexture(1, 0.83, 0.35, 1)
+    f.Back = f:CreateTexture(nil, "BORDER")
+    f.Back:SetPoint("TOPLEFT", 2, -2)
+    f.Back:SetPoint("BOTTOMRIGHT", -2, 2)
+    f.Back:SetColorTexture(0.10, 0.06, 0.02, 1)
+    f.Text = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    f.Text:SetPoint("CENTER")
+    f.Text:SetText("JEFE")
+    f.Arrow = f:CreateTexture(nil, "OVERLAY")
+    f.Arrow:SetTexture("Interface\\AddOns\\KovSuite_QuestPlates\\Media\\Arrow")
+    f.Arrow:SetSize(42, 42)
+    f.Arrow:SetRotation(math.pi) -- hacia abajo
+    f.Arrow:SetVertexColor(1, 0.79, 0.20)
+    f.Border = {}
+    for k = 1, 4 do
+        f.Border[k] = f:CreateTexture(nil, "OVERLAY")
+        f.Border[k]:SetColorTexture(1, 0.83, 0.35, 1)
+    end
+    local clock = 0
+    f:SetScript("OnUpdate", function(_, dt)
+        clock = clock + dt
+        f.Arrow:SetPoint("BOTTOM", f, "TOP", 0, 2 + math.abs(math.sin(clock * 3.5)) * 12)
+    end)
+    bossMarks[plate] = f
+    return f
+end
 
 -- Por qué se considera jefe, o nil. El nivel "??" no sirve: también sale en enemigos normales muy superiores a ti.
 local function BossReason(unit, plate)
@@ -601,6 +644,7 @@ local function BossReason(unit, plate)
         local ok, yes = pcall(check, unit)
         return ok and Plain(yes) == true
     end
+    if ns.IsAimed(plate) then return "macro" end
     if Is(UnitIsBossMob) then return "jefe" end
     if Is(UnitIsLieutenant) then return "lugarteniente" end
     if Plain(UnitClassification(unit)) == "worldboss" then return "jefe de banda" end
@@ -620,22 +664,16 @@ local function UpdateBoss(unit, plate)
     local _, kind = GetInstanceInfo()
     local reason = db.enabled and db.bosses and (kind == "party" or kind == "raid") and BossReason(unit, plate)
     if not reason then HideBoss(plate) return end
-    local f = bossMarks[plate]
-    if not f then
-        f = CreateFrame("Frame", nil, plate)
-        f:SetFrameLevel(plate:GetFrameLevel() + 11)
-        f.Icon = f:CreateTexture(nil, "OVERLAY")
-        f.Icon:SetAllPoints()
-        f.Icon:SetTexture(BOSS_ICON)
-        bossMarks[plate] = f
-    end
-    local size, bar = math.max(32, db.size * 2), AnchorFrame(plate)
-    f:SetSize(size, size)
+    local f = bossMarks[plate] or CreateBossMark(plate)
+    local bar = AnchorFrame(plate)
     f:ClearAllPoints()
-    if db.anchor == "TOP" then -- arriba ya está la marca de misión
-        f:SetPoint("RIGHT", bar, "LEFT", -4, 0)
-    else
-        f:SetPoint("BOTTOM", bar, "TOP", 0, 18) -- por encima del nombre
+    -- por encima del nombre y, si está ahí, de la marca de misión
+    f:SetPoint("BOTTOM", bar, "TOP", 0, 18 + (db.anchor == "TOP" and db.size + 6 or 0))
+    for k, side in ipairs(f.Border) do
+        local e = BORDER[k]
+        side:ClearAllPoints()
+        side:SetPoint(e[1], bar, e[2], e[3], e[4])
+        side:SetPoint(e[5], bar, e[6], e[7], e[8])
     end
     f:Show()
     if Module.db then -- para poder revisarlo fuera del juego
@@ -673,6 +711,8 @@ local function UpdateAll()
         if unit then SafeUpdate(unit) else HidePlate(plate) HideBoss(plate) end
     end
 end
+
+ns.Module, ns.DB, ns.Plain, ns.Print, ns.UpdateAll = Module, DB, Plain, Print, UpdateAll
 
 local refreshPending = false
 function RequestRefresh()
@@ -1030,7 +1070,7 @@ local function BuildOptions()
         UpdateAll()
     end)
     cbDone:SetPoint("TOPLEFT", cbOn, "BOTTOMLEFT", 0, -4)
-    local cbBoss = MakeCheck(panel, "X sobre los jefes de mazmorra", function(v)
+    local cbBoss = MakeCheck(panel, "Marcar a los jefes de mazmorra", function(v)
         if Module.db then Module.db.bosses = v end
         UpdateAll()
     end)
@@ -1121,6 +1161,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         UpdateAll()
     elseif event == "NAME_PLATE_UNIT_ADDED" then
         SafeUpdate(arg1)
+        pcall(ns.LogUnit, arg1)
         -- los datos de misión del tooltip pueden tardar un instante en llegar
         C_Timer.After(0.5, function()
             if UnitExists(arg1) then SafeUpdate(arg1) end
@@ -1152,7 +1193,8 @@ local function ShowHelp()
     print("  /kqp tamaño <10-48> - tamaño del icono")
     print("  /kqp posición izquierda | derecha | arriba | abajo | centro")
     print("  /kqp completas - marcar también misiones ya completas (sí/no)")
-    print("  /kqp jefes - X sobre los jefes de mazmorras y bandas (sí/no)")
+    print("  /kqp jefes - marcar a los jefes de mazmorras y bandas (sí/no)")
+    print("  /kqp macro - crea la macro KovJefe, que busca al jefe y lo marca")
     print("  /kqp minimapa - botón del minimapa (sí/no)")
     print("  /kqp debug - diagnóstico sobre tu objetivo actual")
 end
@@ -1222,11 +1264,15 @@ SlashCmdList.KOVSUITEQP = function(msg)
         UpdateAll()
         if RefreshPanel then RefreshPanel() end
         Print("marcar misiones completas: " .. (db.showComplete and "sí" or "no"))
+    elseif cmd == "macro" then
+        ns.CreateBossMacro()
+    elseif cmd == "visto" then -- lo llama la macro
+        ns.BossSeen()
     elseif cmd == "jefes" then
         db.bosses = not db.bosses
         UpdateAll()
         if RefreshPanel then RefreshPanel() end
-        Print("X sobre los jefes: " .. (db.bosses and "sí" or "no"))
+        Print("marcar a los jefes: " .. (db.bosses and "sí" or "no"))
     elseif cmd == "debug" then
         ScanQuestLog()
         local nTitles, nKill, nItem = 0, 0, 0

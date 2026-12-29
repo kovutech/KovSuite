@@ -7,3 +7,5 @@
 ## Category: KovSuite
 
 QuestPlates.lua
+Bosses.lua
+BossMacro.lua
