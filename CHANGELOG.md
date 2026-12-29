@@ -1,6 +1,15 @@
 # Changelog
 
-## [Sin publicar]
+## [0.5.0]
+- KovSuite_QuestChain: la lista flotante ya no manda entregar antes de entrar una misión que no abre nada dentro de la mazmorra, aunque se complete fuera, como «Salva el cerebro de Tecnobot» de Gnomeregan. Se entrega al salir, salvo que haya que hablar igualmente con ese personaje. Tampoco manda hacer antes de entrar ningún otro viaje largo que no haga falta para entrar: lo que no pilla de camino se deja para la salida.
+- KovSuite_QuestChain: la lista flotante dice el nivel de cada misión en una etiqueta («Nivel 50»), con el color de dificultad del juego.
+- KovSuite_QuestChain: Cavernas de Brazanegra, Gnomeregan y La Masacre ya no cuentan misiones que están en los datos pero no en el juego, como «The Heart of the Void», que impedían darlas por completadas.
+- KovSuite_QuestChain: las mazmorras incluyen las continuaciones de sus misiones que solo consisten en hablar con alguien o llevarle algo, aunque sean de otra zona, como «En las pesadillas» de las Cuevas de los Lamentos, o la cadena de los discos de Uldaman hasta «Una tarea futura». Salen en la lista flotante, en «Al salir», cuentan en los pasos y hacen falta para dar la mazmorra por completada, pero no para poder entrar. «Limpiar diario» tampoco las borra.
+- KovSuite_QuestChain: ventana «Comparar viajes» (botón del mapa en la lista flotante o `/kqc comparar`), con todas las formas de llegar al paso actual, el tiempo de cada tramo y de dónde sale. Se calcula solo al abrirla.
+- KovSuite_QuestChain: en la lista flotante, cada paso es una sola acción (coger una misión, completar todos sus objetivos o entregarla), aunque sea con el mismo personaje, y las misiones de una cadena que se llaman igual se distinguen («2.ª parte»).
+- KovSuite_QuestChain: el contador de la lista flotante cuenta toda la mazmorra, también lo que hiciste antes de abrirla: «Paso 38 de 40 · 11 de 12 misiones». Al pasar el ratón por él salen todas las misiones, con las hechas en verde.
+- KovSuite_QuestPlates: `/kqp macro` crea la macro «KovJefe», que busca a los jefes de la mazmorra por su nombre y marca al que esté cerca. La marca de los jefes ya no es una X: ahora es un cartel «JEFE», una flecha que se mueve y un borde dorado en su barra.
+- KovSuite_QuestChain: «Cómo llegar» aprende de los viajes de cada personaje. Guarda cuánto tarda de verdad cada vuelo que haces y la velocidad de tu montura voladora, y ajusta los tiempos por tierra a lo que avanzas con tu montura. Si un vuelo pasa a tardar otra cosa, se da cuenta y empieza de nuevo. `/kqc viajes` enseña lo aprendido y `/kqc viajes borrar` lo olvida.
 - KovSuite_QuestChain: las misiones que solo consisten en hablar con quien las da, como la segunda «Restaurar el collar» de Talvash, ya no salen como que hay que hacerlas dentro de la mazmorra.
 - KovSuite_QuestChain: las misiones que piden más nivel del que tienes ya no impiden que diga «Puedes entrar». Si llevas todas las que puedes coger ahora, lo dice así y avisa de cuántas quedan y del nivel que piden.
 - KovSuite_QuestChain: la lista flotante da por hecho que cada visita a la mazmorra se termina entera, sin salir a medias. Si una misión de dentro necesita antes algo que solo se puede hacer al salir, va en «Dentro, en otra visita», después de «Al salir». Antes de entrar salía en «Dentro», como si se pudiera hacer en la misma visita.
