@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.0]
+- KovSuite_QuestChain: la flecha dice también adónde vas a viajar. Debajo de «Habla con el maestro de vuelo de Forjaz» sale «Vuela a…», con el destino en azul. Igual con barcos, zepelines y tranvía, y en «Cómo llegar».
+- KovSuite_QuestPlates: la bolsa o la espada, con su cuenta, sale también en los enemigos que hacen falta para una misión aunque no suelten ellos lo que pide, como las alabatientes de «Polvo de alabatiente», con las que hay que usar el matamoscas. El juego no lo dice en su tooltip; sale de los datos de QuestChain, así que hace falta tenerlo activado. Si hay que usar un objeto de la misión con el enemigo, su icono sale delante de la bolsa (en gris si no lo llevas) y el tooltip explica qué usar y para qué.
+- KovSuite_QuestChain: cada mazmorra tiene su nivel mínimo, que es el de la primera misión que se puede coger para llevarla aceptada, contando su cadena y según tu facción y clase. Sale en las tarjetas («nivel 20+») y en la pantalla de la mazmorra, junto al que pide el juego para entrar, si consta. Ya no dice «Puedes entrar» si no llegas a los dos, ni si todas las misiones que te quedan piden más nivel. «Cerca de tu nivel» enseña cada mazmorra desde ese nivel mínimo.
+
 ## [0.5.0]
 - KovSuite_QuestChain: la lista flotante ya no manda entregar antes de entrar una misión que no abre nada dentro de la mazmorra, aunque se complete fuera, como «Salva el cerebro de Tecnobot» de Gnomeregan. Se entrega al salir, salvo que haya que hablar igualmente con ese personaje. Tampoco manda hacer antes de entrar ningún otro viaje largo que no haga falta para entrar: lo que no pilla de camino se deja para la salida.
 - KovSuite_QuestChain: la lista flotante dice el nivel de cada misión en una etiqueta («Nivel 50»), con el color de dificultad del juego.
