@@ -267,7 +267,7 @@ local function Create()
     ApplyAlpha()
 end
 
--- info: { key, title, note, elite, spots, many, within, guide (de Travel), big y hint (texto si no hay sitio), icon (imagen en vez de la flecha),
+-- info: { key, title, show (el título con colores, solo para la flecha), note, elite, spots, many, within, guide (de Travel), big y hint (texto si no hay sitio), icon (imagen en vez de la flecha),
 -- flight (vas volando: cuenta lo que falta del vuelo) }, o nil para quitarla
 function Arrow.Set(info)
     if not info or not DB().arrow then
@@ -287,7 +287,7 @@ function Arrow.Set(info)
     spot = spot or info.spots[1]
     if spot then Route.Located(spot) end
     if info.icon then frame.Icon:SetTexture(info.icon) end
-    frame.Title:SetText(info.title)
+    frame.Title:SetText(info.show or info.title)
     frame.Elite:SetShown(info.elite == true)
     frame:Show()
     Update(0)

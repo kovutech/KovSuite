@@ -337,6 +337,15 @@ end
 ---------------------------------------------------------------------
 local BIG = { fly = "En vuelo", boat = "En el barco", zeppelin = "En el zepelín", tram = "En el tranvía" }
 
+-- El texto de un tramo con el destino en color: uno para la flecha y otro que se lea sobre el pergamino
+local TO_ARROW, TO_PAPER = "|cff3fd8ff", "|cff0a4a9c"
+
+local function LegText(leg, color)
+    local text, name = leg.text or "Ve hasta el sitio", leg.kind ~= "walk" and leg.spot and leg.spot.name
+    if not name or text:sub(-#name) ~= name then return text end
+    return text:sub(1, -#name - 1) .. color .. name .. "|r"
+end
+
 -- El tramo en el que estás y si ya vas montado
 local function CurrentLeg()
     if UnitOnTaxi and UnitOnTaxi("player") then
@@ -377,7 +386,11 @@ local function UpdateArrow()
         info.big = aboard and BIG[leg.kind] or "Piedra de hogar"
         info.hint = "Para: " .. step.title
         info.icon = leg.kind == "hearth" and Travel.HearthIcon() or nil
-        info.note = not aboard and leg.spot and after and after.text .. " (" .. Travel.TimeText(after.seconds) .. ")" or info.hint
+        info.note, info.show = info.hint, LegText(leg, TO_ARROW)
+        if not aboard and leg.spot and after then -- con quién hablar y, debajo, adónde ir desde ahí
+            info.show = leg.text .. "\n" .. LegText(after, TO_ARROW)
+            info.note = "El viaje dura " .. Travel.TimeText(after.seconds)
+        end
     end
     Arrow.Set(info)
 end
@@ -393,7 +406,7 @@ local function HowText()
     local lines = { blind }
     lines[#lines + 1] = ("|cff145c1aCómo llegar (%s):|r"):format(Travel.TimeText(plan.seconds))
     for i, leg in ipairs(plan.legs) do
-        lines[#lines + 1] = ("%d. %s (%s)"):format(i, leg.text or "Ve hasta el sitio", Travel.TimeText(leg.seconds))
+        lines[#lines + 1] = ("%d. %s (%s)"):format(i, LegText(leg, TO_PAPER), Travel.TimeText(leg.seconds))
     end
     return table.concat(lines, "\n")
 end
@@ -509,8 +522,11 @@ local function UpdateQuests(id)
     win.Quests.list = list
     -- todos los cuadros en verde: ya se puede entrar
     local all = plan.total > 0 and plan.have == plan.total
+    local tooLow = not ns.DungeonProgress(id).complete and ns.TooLow(id)
     local text
-    if all and plan.low > 0 then -- las que piden más nivel salen al pie (LevelNote)
+    if tooLow then
+        text = "|cffffcf5a" .. tooLow .. "|r"
+    elseif all and plan.low > 0 then -- las que piden más nivel salen al pie (LevelNote)
         text = "|cff6fe06fPuedes entrar: llevas las que puedes coger ahora|r"
     elseif all then
         text = plan.total == 1 and "|cff6fe06fPuedes entrar: llevas la única misión|r"
@@ -768,6 +784,8 @@ local function EmptyText(id)
     local progress, plan = ns.DungeonProgress(id), ns.Prepare(id)
     if progress.complete then return DONE .. "|cff6fe06fHas completado todas las misiones de esta mazmorra.|r" end
     if progress.none then return "No constan misiones para tu personaje." end
+    local tooLow = ns.TooLow(id)
+    if tooLow then return "|cffffcf5a" .. tooLow .. ".|r" end
     local pending = plan.pending + #plan.outside
     if pending > 0 then
         return ("Ahora mismo no puedes avanzar con ninguna. %s"):format(pending == 1 and "Te falta 1, que aún espera a otra misión o a un requisito."

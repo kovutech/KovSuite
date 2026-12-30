@@ -21,6 +21,21 @@ local MERGE = {
     [17803] = 1584, [17804] = 1583,
 }
 
+-- Nivel que exige cada una en la puerta: lo dice el propio juego («You must be at least level 10 to
+-- enter»; tabla MapDifficulty de wago.tools, 1.60.1.71619)
+local ENTRY_LEVEL = {
+    [2437] = 10, [1581] = 10, [718] = 10, [209] = 11, [717] = 15, [719] = 15, -- Sima, Minas, Lamentos, Colmillo, Mazmorras, Brazanegra
+    [721] = 19, [796] = 20, [491] = 25, [2100] = 25, [1337] = 30, [2557] = 31, -- Gnomeregan, Monasterio, Horado, Maraudon, Uldaman, La Masacre
+    [2057] = 33, [722] = 35, [2017] = 37, [1176] = 39, [1584] = 42, [1477] = 45, -- Scholomance, Zahúrda, Stratholme, Zul'Farrak, Profundidades, Templo
+    [1583] = 48, [2717] = 50, -- Cumbre, Núcleo
+}
+-- Por si no consta ninguna misión que llevar: el mínimo que les pone el buscador de grupos (GroupFinderActivity)
+local ADVISED_LEVEL = {
+    [16919] = 13, [16611] = 15, [16732] = 26, [16544] = 28, [16550] = 35, [16842] = 40, [16620] = 48, -- Thanes, Lordaeron, Humedales, Dalaran, Ciudad Sumergida, Krol'dok, Alcaz
+    [16554] = 55, [16667] = 58, [16597] = 60, [16871] = 60, -- Blackmaw, Shaper's Terrace, Hyjal, Barrow Deeps
+    [1977] = 60, [2159] = 60, [2677] = 60, [3428] = 60, [3429] = 60, [3456] = 60, -- Zul'Gurub, Onyxia, Alanegra, Ahn'Qiraj (dos), Naxxramas
+}
+
 local ctx                         -- lo que presta Data.lua (tablas de QuestieDB e índice)
 local dungeons, ordered = {}, {}
 local byCategory, inside = {}, {} -- área -> mazmorra: por categoría de la misión y por lugar físico
@@ -360,6 +375,10 @@ function ns.StartRelated()
             Pause()
         end
         AddFollowUps(Pause)
+        for _, dungeon in ipairs(ordered) do
+            ns.GuideLevel(dungeon.id)
+            Pause()
+        end
     end)
     worker:Show()
 end
@@ -552,6 +571,15 @@ function ns.LevelNeeded(item)
     return need > (UnitLevel("player") or 0) and need or nil
 end
 
+-- Lo mismo para una de dentro, contando toda su cadena
+local function InsideLevel(id)
+    local need = 0
+    for _, step in ipairs(ns.Path(id)) do
+        if not step.done and not InLog(step.state) then need = math.max(need, ctx.Q.Get(step.id, "requiredLevel") or 0) end
+    end
+    return need > (UnitLevel("player") or 0) and need or nil
+end
+
 -- { accept = { { entry, state, before, via, guess, low } }, before = …, have = en el diario, total = …, low = … }
 -- low: en cada misión, el nivel que le falta; en el total, cuántas son. Esas no cuentan en total.
 local function Sort(dungeon)
@@ -611,6 +639,18 @@ local function Sort(dungeon)
             if InLog(item.state) then result.have = result.have + 1 end
         end
     end
+    -- fromLevel: si ahora no hay nada que hacer dentro por falta de nivel, desde cuál lo habrá
+    local open, from = result.total > 0, nil
+    local function Consider(need)
+        if need then from = math.min(from or need, need) else open = true end
+    end
+    for _, item in ipairs(result.accept) do
+        if item.low and item.entry.mine then Consider(item.low) end
+    end
+    for _, item in ipairs(result.inside) do
+        if item.entry.mine and not open then Consider(InsideLevel(item.entry.id)) end
+    end
+    result.fromLevel = not open and from or nil
     -- también los pasos que abren las que se hacen enteras fuera
     local accepted = {}
     for _, item in ipairs(result.accept) do accepted[item.entry.id] = true end
@@ -709,6 +749,52 @@ function ns.DungeonProgress(id)
     p.none = not p.working and p.left == 0 and p.done == 0 and p.unsure == 0
     result.progress = p
     return p
+end
+
+-- Nivel mínimo de la guía: el menor con el que se puede coger alguna de las misiones que hay que llevar
+-- aceptadas, contando su cadena. Cuentan las de tu facción y clase, también las ya hechas, para que no cambie.
+-- known: solo si ya está calculado (al acabar StartRelated lo están todos), para no dar tirones.
+local guideLevels = {}
+function ns.GuideLevel(id, known)
+    local dungeon = ns.Dungeon(id)
+    if not dungeon then return nil end
+    if guideLevels[id] == nil and not known then
+        local lowest
+        for _, entry in ipairs(dungeon.own) do
+            if entry.dungeon == id and entry.mine and not entry.repeatable and not Optional(entry.id)
+                and #ns.Starters(entry.id) > 0 and Work(entry.id, id) == "inside" then
+                local need, outside = 1, true
+                for _, step in ipairs(ns.Path(entry.id)) do
+                    outside = outside and not StartsInside(step.id, id)
+                    need = math.max(need, ctx.Q.Get(step.id, "requiredLevel") or 0)
+                end
+                if outside then lowest = math.min(lowest or need, need) end
+            end
+        end
+        guideLevels[id] = lowest or ADVISED_LEVEL[id] or false
+    end
+    return guideLevels[id] or nil
+end
+
+-- "Misiones desde nivel 20 · Se entra desde nivel 25", con lo que conste, o nil
+function ns.EntryText(id)
+    local guide, door, parts = ns.GuideLevel(id), ENTRY_LEVEL[id], {}
+    if guide then parts[1] = ("Misiones desde nivel %d"):format(guide) end
+    if door then parts[#parts + 1] = ("Se entra desde nivel %d"):format(door) end
+    return #parts > 0 and table.concat(parts, " · ") or nil
+end
+
+-- Por qué tu nivel aún no da para entrar (texto completo y corto para las tarjetas), o nil: no llegas al
+-- mínimo de la guía o al de la puerta, o todas las misiones que te quedan en ella piden más
+function ns.TooLow(id)
+    local dungeon, level = ns.Dungeon(id), UnitLevel("player") or 0
+    if not dungeon then return nil end
+    local guide, door = ns.GuideLevel(id) or 0, ENTRY_LEVEL[id] or 0
+    if level < door and door >= guide then
+        return ("Aún no puedes entrar: necesitas nivel %d"):format(door), ("Necesitas nivel %d"):format(door)
+    end
+    local from = level < guide and guide or Sort(dungeon).fromLevel
+    if from then return ("Espera antes de entrar: sus misiones piden nivel %d"):format(from), ("Misiones desde nivel %d"):format(from) end
 end
 
 -- Para las tarjetas: cuántas llevas ya, cuántas hay que llevar aceptadas, lo completado y cuántas piden más nivel

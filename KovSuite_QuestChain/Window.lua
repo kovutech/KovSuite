@@ -313,11 +313,13 @@ local function RenderPreparation()
     local plan = ns.Prepare(currentDungeon)
     AddLine("Prepárate para " .. dungeon.name, { font = "GameFontNormalLarge" })
     local verdict
-    local progress = ns.DungeonProgress(currentDungeon)
+    local progress, tooLow = ns.DungeonProgress(currentDungeon), ns.TooLow(currentDungeon)
     if progress.complete then
         verdict = ("|cff33ff33Has completado todas las misiones (%d).|r"):format(progress.done)
     elseif progress.none then
         verdict = Muted("No constan misiones para tu personaje.")
+    elseif tooLow then
+        verdict = "|cffff9933" .. tooLow .. ".|r"
     elseif plan.low > 0 and plan.pending == 0 then
         verdict = "|cff33ff33" .. (plan.total > 0 and "Puedes entrar: ya llevas todas las que puedes coger ahora."
             or "Puedes entrar: ahora no puedes coger ninguna.") .. "|r " .. ns.LowText(plan) .. "."

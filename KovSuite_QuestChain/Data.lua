@@ -878,7 +878,47 @@ end
 -- deduce: de los enemigos de esta mazmorra que piden tus misiones y tienen ese nivel, lo que valga para todos.
 -- Devuelve { { kind, text, have, need, done, open } } (open: el tipo es seguro, pero no la cuenta) o nil si no se puede saber; y si aún se están cargando los datos.
 local unitCache, npcHome = {}, {}
-function Module.ResetUnitObjectives() unitCache = {} end
+local useTargets -- [npc] = objetivos de tus misiones en los que hace falta sin que el juego lo diga
+function Module.ResetUnitObjectives() unitCache, useTargets = {}, nil end
+
+-- Enemigos con los que hay que hacer algo para conseguir lo que se pide, aunque no lo suelten ellos: usarles un
+-- objeto («Polvo de alabatiente», 92683: el polvo aparece en el suelo al usar el matamoscas) o matarlos para que
+-- salga. En su tooltip no consta la misión, así que QuestPlates lo pregunta aquí con el número del personaje.
+-- Devuelve { { kind, text, have, need, done, use } } o nil. use: el objeto de la misión que hay que usar con él, si consta.
+local USE_ICONS = { [1] = true, [4] = true, [17] = true } -- matar, abrir y usar algo, en QuestieDB
+local NOT_USED = { [12339] = true } -- Obsequio de Vaelan (4743): lo que se usa va dentro
+local OBJECTIVE_KINDS = { monster = "kill", item = "item" }
+
+function Module.UseObjectives(npc)
+    if not npc or not Connect() then return nil end
+    if not useTargets then
+        useTargets = {}
+        for i = 1, C_QuestLog.GetNumQuestLogEntries() or 0 do
+            local info = C_QuestLog.GetInfo(i)
+            local id = info and not info.isHeader and info.questID
+            local extras = id and ns.Exists(id) and Q.Get(id, "extraObjectives") or {}
+            local live = next(extras) and Safe(C_QuestLog.GetQuestObjectives, id) or {}
+            for _, extra in pairs(extras) do
+                -- sin número de objetivo, solo es seguro si la misión tiene uno
+                local o = live[extra[4] or 0] or (#live == 1 and live[1]) or nil
+                if o and o.text and USE_ICONS[extra[2] or 0] then
+                    local given, text = Q.Get(id, "sourceItemId"), extra[3]
+                    -- a los que solo hay que matar no se les usa nada, salvo que lo diga la explicación
+                    local uses = extra[2] ~= 1 or type(text) == "string" and text:lower():find("%f[%a]use%f[%A]") ~= nil
+                    if not uses or given == 0 or NOT_USED[given or 0] then given = nil end
+                    local found = { use = given, kind = OBJECTIVE_KINDS[o.type] or "other", text = o.text, have = o.numFulfilled, need = o.numRequired, done = o.finished and true or false }
+                    for _, ref in pairs(extra[5] or {}) do
+                        if ref[1] == "monster" and ref[2] then
+                            useTargets[ref[2]] = useTargets[ref[2]] or {}
+                            table.insert(useTargets[ref[2]], found)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return useTargets[npc]
+end
 
 local function LivesIn(npc, dungeon)
     local home = npcHome[npc]

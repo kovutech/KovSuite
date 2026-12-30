@@ -91,6 +91,9 @@ local function CountText(count)
         return READY .. ("|cff6fe06fTodas las misiones completadas (%d)|r"):format(p.done)
     end
     if p.none then return "|cffaaaaaaNo constan misiones para tu personaje|r" end
+    if count.tooLow then
+        return "|cffffcf8a" .. count.tooLow .. "|r · " .. (count.total > 0 and ("llevas %d de %d"):format(count.have, count.total) or LeftText(p))
+    end
     if count.total == 0 then return "|cffa9f08aPuedes entrar|r · " .. LeftText(p) end
     local carried = ("llevas %d de %d"):format(count.have, count.total)
     local missing = count.total - count.have
@@ -149,7 +152,9 @@ local function Filtered()
     if filter == "all" then return all end
     local level, near = UnitLevel("player") or 0, {}
     for _, dungeon in ipairs(all) do
-        if math.abs(dungeon.level - level) <= LEVEL_RANGE then near[#near + 1] = dungeon end
+        -- desde que se puede coger la primera misión, aunque la mayoría sean de más nivel
+        local from = math.min(ns.GuideLevel(dungeon.id, true) or dungeon.level, dungeon.level - LEVEL_RANGE)
+        if level >= from and level <= dungeon.level + LEVEL_RANGE then near[#near + 1] = dungeon end
     end
     return near
 end
@@ -170,7 +175,7 @@ local function LayoutCards()
         c.id = dungeon.id
         SetArt(c, dungeon.id, CARD_W - 4, ART_H)
         c.Name:SetText(dungeon.name)
-        c.Level:SetText("nivel " .. dungeon.level)
+        c.Level:SetText(("nivel %d+"):format(ns.GuideLevel(dungeon.id, true) or dungeon.level))
         c:SetCount(counts[dungeon.id])
         c:Paint()
         c:Show()
@@ -229,7 +234,7 @@ local function CreatePicker(parent)
         repeat
             local id = table.remove(queue, 1)
             local have, total, progress, low = ns.DungeonCounts(id)
-            counts[id] = { have = have, total = total, progress = progress, low = low }
+            counts[id] = { have = have, total = total, progress = progress, low = low, tooLow = select(2, ns.TooLow(id)) }
             for _, card in ipairs(cards) do
                 if card.id == id and card:IsShown() then card:SetCount(counts[id]) end
             end
@@ -653,12 +658,15 @@ local function RenderPage(id)
     head.Name:SetText(dungeon.name)
     local first = dungeon.entrances[1]
     local where = first and (first.zone or ns.MapName(first.map))
-    head.Info:SetText(("Misiones de nivel %d%s"):format(dungeon.level, where and " · Entrada en " .. where or ""))
-    local progress = ns.DungeonProgress(id)
+    local entry = ns.EntryText(id)
+    head.Info:SetText((entry or ("Misiones de nivel %d"):format(dungeon.level)) .. (where and " · Entrada en " .. where or ""))
+    local progress, tooLow = ns.DungeonProgress(id), ns.TooLow(id)
     if progress.complete then
         head.Verdict:SetText(READY .. "|cff6fe06fHas completado todas las misiones|r")
     elseif progress.none then
         head.Verdict:SetText("|cffccccccNo constan misiones para tu personaje|r")
+    elseif tooLow then
+        head.Verdict:SetText("|cffffcf5a" .. tooLow .. "|r")
     elseif plan.pending > 0 then
         head.Verdict:SetText(("|cffffcf5aEspera antes de entrar: te %s %d %s|r"):format(
             plan.pending == 1 and "falta" or "faltan", plan.pending, plan.pending == 1 and "misión" or "misiones"))

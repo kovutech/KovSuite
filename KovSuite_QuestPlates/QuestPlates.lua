@@ -226,7 +226,8 @@ local function TooltipLines(unit)
     return lines, hidden, {}
 end
 
--- Una coincidencia por objetivo: { key, kind, text, pending }
+-- Una coincidencia por objetivo: { key, kind, text, pending, use }
+--   use: objeto de misión que hay que usar con la unidad para conseguirlo, si lo hay
 --   kind: "kill" | "item" | "other" · text: "4/6", "45%" o nil
 -- Una unidad puede tener varias: p. ej. matarla (2/8) y saquear algo que suelta (5/25).
 local function NewMatch(key, kind, have, need, pending, pct)
@@ -241,7 +242,9 @@ local function AddMatch(list, m)
     for i, o in ipairs(list) do
         if o.key == m.key then
             -- el del diario sabe el tipo con seguridad; el del tooltip, el progreso al momento
+            local use = o.use or m.use
             if not o.text and m.text then list[i] = m end
+            list[i].use = use
             return
         end
     end
@@ -399,6 +402,51 @@ local function AskQuestChain(unit, list)
     end
 end
 
+-- Enemigos que hacen falta para una misión sin que lo diga su tooltip: p. ej. hay que usar un objeto con ellos
+local function UseObjectives(guid)
+    local chain = KovSuite.modules and KovSuite.modules.QuestChain
+    guid = Plain(guid)
+    local id = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+    if not (id and chain and chain.UseObjectives) then return {} end
+    local ok, found = pcall(chain.UseObjectives, id)
+    if not ok then lastError = tostring(found) return {} end
+    return found or {}
+end
+
+local function MatchUseTargets(unit, list)
+    for _, o in ipairs(UseObjectives(UnitGUID(unit))) do
+        local match = NewMatch(Key(o.text), o.kind, o.have, o.need, not o.done)
+        match.use = o.use
+        AddMatch(list, match)
+    end
+end
+
+local function HasItem(id) return (C_Item.GetItemCount(id) or 0) > 0 end
+
+-- En el tooltip del enemigo: qué objeto hay que usar con él y para qué
+local function AddUseLines(tooltip, data)
+    if tooltip ~= GameTooltip or not data or not DB().enabled then return end
+    for _, o in ipairs(UseObjectives(data.guid)) do
+        if o.use and not o.done then
+            local name = C_Item.GetItemNameByID(o.use)
+            if not name and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(o.use) end
+            -- el texto del diario lleva la cuenta delante o detrás: "2/5 Polvo" o "Polvo: 2/5"
+            local goal = o.text:gsub("^%s*%d+%s*/%s*%d+%s*", ""):gsub("%s*:?%s*%d+%s*/%s*%d+%s*$", "")
+            local count = o.have and o.need and (" (%d/%d)"):format(o.have, o.need) or ""
+            tooltip:AddLine(("Usa %s%s%s%s"):format(name or "el objeto de la misión", o.kind == "item" and " para conseguir " or ": ", goal, count),
+                0.56, 0.88, 0.54, true)
+            if not HasItem(o.use) then tooltip:AddLine("No llevas el objeto en las bolsas", 1, 0.52, 0.44, true) end
+        end
+    end
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip, data)
+        local ok, err = pcall(AddUseLines, tooltip, data)
+        if not ok then lastError = tostring(err) end
+    end)
+end
+
 local KIND_ORDER = { kill = 1, item = 2, other = 3 }
 
 -- Devuelve la lista de coincidencias de la unidad (vacía si no tiene nada que ver)
@@ -408,6 +456,7 @@ local function Evaluate(unit)
     local found, progressSeen, hidden = MatchTooltip(unit, list)
     local name = Plain((UnitName(unit)))
     if name then MatchKillTargets(name, list) end
+    MatchUseTargets(unit, list)
     -- es de una misión, pero no se ve de qué objetivo: porque el juego lo oculta o porque no lleva
     -- progreso (p. ej. hablar con alguien)
     if #list == 0 and not progressSeen and (found or (hidden or not name) and IsRelated(unit)) then
@@ -464,6 +513,11 @@ local function Segment(f, i)
         s.Icon = f:CreateTexture(nil, "OVERLAY")
         s.Text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         s.Text:SetShadowOffset(1, -1)
+        -- objeto que hay que usar, delante del icono, y la flecha que los une
+        s.Use = f:CreateTexture(nil, "OVERLAY")
+        s.Use:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        s.Arrow = f:CreateTexture(nil, "OVERLAY")
+        s.Arrow:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
         s.fontFile, s.fontSize, s.fontFlags = s.Text:GetFont()
         f.segs[i] = s
     end
@@ -512,6 +566,15 @@ local function SetMarkContent(f, entries)
         -- el "?" de misión completa ya es su propio aviso: solo se apagan espada y saco
         s.Icon:SetDesaturated(not e.pending and icon ~= "done")
         s.Icon:Show()
+        local use = e.use and e.pending and C_Item.GetItemIconByID(e.use) or nil
+        s.Use:SetShown(use ~= nil)
+        s.Arrow:SetShown(use ~= nil)
+        if use then
+            s.Use:SetTexture(use)
+            local have = HasItem(e.use)
+            s.Use:SetDesaturated(not have) -- en gris si no lo llevas
+            s.Use:SetAlpha(have and 1 or 0.7)
+        end
         if e.text and not texts then
             s.Text:SetText(e.text)
             if e.pending then s.Text:SetTextColor(1, 0.82, 0) else s.Text:SetTextColor(0.3, 1, 0.3) end
@@ -523,6 +586,8 @@ local function SetMarkContent(f, entries)
     for i = #entries + 1, #f.segs do
         f.segs[i].Icon:Hide()
         f.segs[i].Text:Hide()
+        f.segs[i].Use:Hide()
+        f.segs[i].Arrow:Hide()
     end
     f.n = #entries
 end
@@ -541,6 +606,16 @@ local function PlaceMark(f, bar)
             s.fontSize = fontSize
         end
         if i > 1 then x = x + SEG_GAP end
+        if s.Use:IsShown() then
+            local arrow = Round(size * 0.6)
+            s.Use:SetSize(size, size)
+            s.Use:ClearAllPoints()
+            s.Use:SetPoint("LEFT", f, "LEFT", x, 0)
+            s.Arrow:SetSize(arrow, arrow)
+            s.Arrow:ClearAllPoints()
+            s.Arrow:SetPoint("LEFT", s.Use, "RIGHT", 1, 0)
+            x = x + size + arrow + 2
+        end
         s.Icon:SetSize(size, size)
         s.Icon:ClearAllPoints()
         s.Icon:SetPoint("LEFT", f, "LEFT", x, 0)
@@ -1156,6 +1231,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         self:RegisterEvent("QUEST_LOG_UPDATE")
         self:RegisterEvent("QUEST_ACCEPTED")
         self:RegisterEvent("QUEST_REMOVED")
+        self:RegisterEvent("BAG_UPDATE_DELAYED") -- por si coges o pierdes el objeto que hay que usar
         self:RegisterUnitEvent("UNIT_QUEST_LOG_CHANGED", "player")
         pcall(self.RegisterEvent, self, "INSTANCE_ENCOUNTER_ENGAGE_UNIT") -- empieza el combate con un jefe
         UpdateAll()
