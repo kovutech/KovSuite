@@ -873,7 +873,7 @@ function Module.TurnIn(id)
 end
 
 -- Para QuestPlates, cuando el juego no le deja leer el tooltip de un enemigo: a qué objetivos del diario
--- corresponde. who = { id, name, level, boss, quests }, con lo que se sepa;
+-- corresponde. who = { id, name, level, boss, elite, quests }, con lo que se sepa;
 -- quests es de cuántas misiones tuyas es. Con el id o el nombre es seguro; si no, se
 -- deduce: de los enemigos de esta mazmorra que piden tus misiones y tienen ese nivel, lo que valga para todos.
 -- Devuelve { { kind, text, have, need, done, open } } (open: el tipo es seguro, pero no la cuenta) o nil si no se puede saber; y si aún se están cargando los datos.
@@ -943,7 +943,7 @@ function Module.UnitObjectives(who)
         ns.Start() -- la lista de mazmorras sale del índice
         return nil, true
     end
-    local key = known or (who.boss and "jefe" or "nivel") .. (who.level or "?") .. "/" .. (who.quests or "?")
+    local key = known or (who.boss and "jefe" or who.elite and "élite" or who.elite == false and "normal" or "nivel") .. (who.level or "?") .. "/" .. (who.quests or "?")
     if unitCache[key] ~= nil then return unitCache[key] or nil end
     unitCache[key] = false
     local dungeon = not known and ns.CurrentDungeon() or nil
@@ -986,6 +986,10 @@ function Module.UnitObjectives(who)
     if not known then
         -- primero, jefe o enemigo normal: a un nivel puede haber de los dos y piden cosas distintas
         Keep(function(npc) return (bosses[npc] or false) == (who.boss or false) end)
+        -- luego, élite o no: en Zul'Farrak, los trols (Temple trol) y los escarabajos tienen el mismo nivel
+        if who.elite ~= nil then
+            Keep(function(npc) return (ELITE_RANKS[N.Get(npc, "rank") or 0] or false) == who.elite end)
+        end
         if who.quests then
             local function Count(npc, pendingOnly)
                 local seen, n = {}, 0

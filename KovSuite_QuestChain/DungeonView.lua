@@ -91,6 +91,7 @@ local function CountText(count)
         return READY .. ("|cff6fe06fTodas las misiones completadas (%d)|r"):format(p.done)
     end
     if p.none then return "|cffaaaaaaNo constan misiones para tu personaje|r" end
+    if count.noEntry then return "|cffa9f08aNo hace falta entrar|r · " .. LeftText(p) end
     if count.tooLow then
         return "|cffffcf8a" .. count.tooLow .. "|r · " .. (count.total > 0 and ("llevas %d de %d"):format(count.have, count.total) or LeftText(p))
     end
@@ -233,8 +234,8 @@ local function CreatePicker(parent)
         local start = debugprofilestop()
         repeat
             local id = table.remove(queue, 1)
-            local have, total, progress, low = ns.DungeonCounts(id)
-            counts[id] = { have = have, total = total, progress = progress, low = low, tooLow = select(2, ns.TooLow(id)) }
+            local have, total, progress, low, noEntry = ns.DungeonCounts(id)
+            counts[id] = { have = have, total = total, progress = progress, low = low, noEntry = noEntry, tooLow = select(2, ns.TooLow(id)) }
             for _, card in ipairs(cards) do
                 if card.id == id and card:IsShown() then card:SetCount(counts[id]) end
             end
@@ -360,6 +361,9 @@ local function GetQuestCard(column, i)
     c.TagBack:SetPoint("TOPLEFT", c.Sub, "BOTTOMLEFT", 0, -4)
     c.Tag = Text(c, "GameFontHighlightSmall")
     c.Tag:SetPoint("LEFT", c.TagBack, "LEFT", 6, 0)
+    c.EitherBack = Block(c, "BORDER", 0.13, 0.36, 0.50)
+    c.Either = Text(c, "GameFontHighlightSmall")
+    c.Either:SetPoint("LEFT", c.EitherBack, "LEFT", 6, 0)
     c:SetScript("OnClick", function(self) if self.id then ui.ShowQuest(self.id) end end)
     c:SetScript("OnEnter", function(self)
         if not self.id then return end
@@ -396,7 +400,7 @@ local function SplitColumns(plan)
     return { before = before, accept = accepted, inside = plan.inside }
 end
 
-local function RenderColumn(column, items, complete)
+local function RenderColumn(column, items, complete, dungeon)
     local y = 0
     for i, item in ipairs(items) do
         local c = GetQuestCard(column, i)
@@ -415,6 +419,18 @@ local function RenderColumn(column, items, complete)
             c.TagBack:SetVertexColor(info[2], info[3], info[4], 1)
             c.TagBack:SetSize(c.Tag:GetStringWidth() + 12, 17)
             height = height + 20
+        end
+        local either = c.id and ns.Either(c.id, dungeon) -- se puede hacer dentro y fuera
+        c.Either:SetShown(either ~= nil)
+        c.EitherBack:SetShown(either ~= nil)
+        if either then
+            c.Either:SetText(either == "all" and "Dentro o fuera" or "Parte, dentro o fuera")
+            local size, used = c.Either:GetStringWidth() + 12, info and c.TagBack:GetWidth() + 4 or 0
+            local below = used > 0 and used + size > CARD_INNER - 56 -- no cabe al lado: debajo
+            c.EitherBack:SetSize(size, 17)
+            c.EitherBack:ClearAllPoints()
+            c.EitherBack:SetPoint("TOPLEFT", c.Sub, "BOTTOMLEFT", below and 0 or used, below and -24 or -4)
+            if below or not info then height = height + 20 end
         end
         height = math.max(height, 48)
         c:SetHeight(height)
@@ -665,6 +681,8 @@ local function RenderPage(id)
         head.Verdict:SetText(READY .. "|cff6fe06fHas completado todas las misiones|r")
     elseif progress.none then
         head.Verdict:SetText("|cffccccccNo constan misiones para tu personaje|r")
+    elseif plan.noEntry then
+        head.Verdict:SetText("|cffa9f08aNo hace falta entrar: lo que te queda ahora se puede hacer fuera|r")
     elseif tooLow then
         head.Verdict:SetText("|cffffcf5a" .. tooLow .. "|r")
     elseif plan.pending > 0 then
@@ -694,7 +712,7 @@ local function RenderPage(id)
     head.Count:SetText(count)
 
     local columns = SplitColumns(plan)
-    for _, col in ipairs(page.Columns) do RenderColumn(col, columns[col.key], progress.complete) end
+    for _, col in ipairs(page.Columns) do RenderColumn(col, columns[col.key], progress.complete, id) end
     RenderRoute(dungeon, plan, progress.complete)
     RenderChips(id)
 end

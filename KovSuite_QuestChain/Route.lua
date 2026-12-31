@@ -12,6 +12,8 @@ local MAX_POINTS = 14      -- puntos por paso para calcular la ruta; de un enemi
 local NO_PLACE = 400       -- segundos de un paso sin coordenadas: se deja para cuando no haya nada mejor
 local FRAME_MS = 4         -- tiempo máximo de cálculo por fotograma
 local DETOUR = 180         -- segundos que se pueden alargar en total los viajes de antes de entrar con lo que no hace falta para entrar
+local NEAR_FIRST = 60      -- segundos que se pueden alargar en total los viajes por hacer antes lo que está más cerca
+local CLOSER = 0.75        -- más cerca: como mucho, esta parte de lo que se tarda hasta el siguiente paso
 local MAX_ROUNDS = 40      -- vueltas de mejora, por si acaso
 
 ---------------------------------------------------------------------
@@ -107,11 +109,11 @@ local function SourceSpots(sources, dungeon)
     return spots, who, #spots == 0 and within, #spots == 0 and not within and elsewhere
 end
 
--- Los objetivos de una misión, uno por paso: { place, spots, inside, live }.
+-- Los objetivos de una misión, uno por paso: { place, spots, inside, live, either }; either: vale igual dentro que fuera.
 -- Los sitios extra de los datos solo se usan si el objetivo no tiene otros.
 local function WorkTasks(id, state, dungeon)
     local places = state == "active" and ns.PlacesLeft(id) or ns.WorkPlaces(id)
-    local where = ns.WorkIn(id, dungeon)
+    local where, either = ns.WorkIn(id, dungeon), ns.Either(id, dungeon)
     local list, byObjective, base = {}, {}, false
     for _, place in ipairs(places) do base = base or not place.extra end
     for _, place in ipairs(places) do
@@ -128,6 +130,7 @@ local function WorkTasks(id, state, dungeon)
         elseif live or not (place.extra and base) then
             local task = { place = place, live = live, spots = place.outer,
                            inside = where == "inside" and (place.within or #place.outer == 0) }
+            task.either = either == "all" or either == "some" and place.within and #place.outer > 0 or nil
             if task.inside then task.spots = {} end
             list[#list + 1] = task
             if live then byObjective[live] = task end
@@ -217,13 +220,27 @@ function Route.Build(id)
             for i, work in ipairs(WorkTasks(quest, state, id)) do
                 local place = work.place
                 done[#done + 1] = Add({ key = quest .. ":work:" .. (place and place.number or i), quest = quest, kind = "work",
-                    place = place, live = work.live, spots = work.spots, inside = work.inside, after = last,
+                    place = place, live = work.live, spots = work.spots, inside = work.inside, either = work.either, after = last,
                     elite = elite and not work.inside })
             end
             if #done > 0 then last = done end
         end
         local spots, who, inside = SourceSpots(ns.Finishers(quest), id)
         Add({ key = quest .. ":turnin", quest = quest, kind = "turnin", who = who, spots = spots, inside = inside, after = last })
+    end
+
+    -- Si todo lo de dentro se puede hacer también fuera, se hace fuera: no hay que entrar solo por eso
+    if not data.within then
+        local free = true
+        for _, task in ipairs(all) do
+            if task.inside and not (task.either and task.place and #task.place.outer > 0) then free = false break end
+        end
+        for _, task in ipairs(all) do
+            if free and task.inside then
+                task.inside, task.spots, task.elite = false, task.place.outer, ns.IsElite(task.quest)
+                task.points = Thin(task.spots)
+            end
+        end
     end
 
     -- Lo que se entrega o se coge con un objeto de las bolsas se hace donde estés: dentro, si ya
@@ -577,6 +594,44 @@ local function DropDetours(data, start, first, previous, Pause)
     data.before, data.after = before, after
 end
 
+-- Si apenas se pierde tiempo, primero lo que está más cerca. Lo más corto puede ser pasar de largo y hacerlo a la
+-- vuelta, porque hay que volver a por el vuelo: las entregas de Gadgetzan y la de las Mil Agujas, tras Zul'Farrak.
+-- Por ahorrar unos segundos no compensa dejar atrás lo que se tiene al lado. tail: adónde se va después, si consta.
+local function NearFirst(order, start, first, tail, Pause)
+    local pending, done = {}, {}
+    for _, task in ipairs(order) do pending[task.key] = true end
+    local function Cost(list)
+        local sum, at = Total(list, start)
+        return tail and sum + (Leg(at, tail)) or sum
+    end
+    local base, at = Cost(order), start
+    for i = 1, #order do
+        if not (i == 1 and order[1].key == first) then
+            local next = Leg(at, order[i])
+            local best, bestLeg
+            for j = i + 1, #order do
+                local task, free = order[j], true
+                for _, key in ipairs(task.after) do free = free and (done[key] or not pending[key]) end
+                local leg = free and not task.anywhere and Leg(at, task)
+                if leg and leg <= next * CLOSER and (not bestLeg or leg < bestLeg) then
+                    local new = {}
+                    for k, other in ipairs(order) do
+                        if k == i then new[#new + 1] = task end
+                        if k ~= j then new[#new + 1] = other end
+                    end
+                    if Cost(new) <= base + NEAR_FIRST then best, bestLeg = new, leg end
+                end
+            end
+            order = best or order
+            Pause()
+        end
+        done[order[i].key] = true
+        local _
+        _, at = Leg(at, order[i])
+    end
+    return order
+end
+
 -- Lo de dentro no tiene posición: en el orden de las cadenas, sin separar lo de un mismo sitio o misión
 local function OrderInside(data)
     local left, order, waitingOut, done = {}, {}, {}, {}
@@ -665,9 +720,10 @@ function Route.Solve(data, first, previous, done)
             -- con los mismos pasos, hace falta un ahorro claro para no ir cambiando de idea por el camino
             if #kept == #data.before and Route.IsFree(data, kept[1]) and (Total(kept, start)) <= cost * 1.05 + 20 then before = kept end
         end
+        before = NearFirst(before, start, first, data.enter, Pause)
         local _, at = Total(before, start)
         if data.enter then _, at = Leg(at, data.enter) end
-        local after = Order(data.after, at, nil, Pause)
+        local after = NearFirst(Order(data.after, at, nil, Pause), at, nil, nil, Pause)
         local inside, result = OrderInside(data), {}
         -- lo de fuera que espera a la otra visita va detrás de ella
         for _, task in ipairs(after) do

@@ -371,6 +371,7 @@ local function AskQuestChain(unit, list)
         level = level and level > 0 and level or nil,
         quests = quests > 0 and quests or nil,
     }
+    if rank then who.elite = rank == "elite" or rank == "rareelite" or rank == "worldboss" end
     local found, loading
     if chain and chain.UnitObjectives then
         local ok, result, busy = pcall(chain.UnitObjectives, who)

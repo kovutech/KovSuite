@@ -141,8 +141,13 @@ ns.CanMark, ns.MarkSpot, ns.MarkLost, ns.SourceText = CanMark, MarkSpot, MarkLos
 local lineCount, lineY = 0, 0
 
 local GUESS_TEXT = {
-    both = "También se puede avanzar fuera, pero es una misión de esta mazmorra.",
+    both = "Se puede hacer dentro o fuera de la mazmorra.",
     unknown = "No consta dónde se hace: mejor llevarla.",
+}
+
+local EITHER_TEXT = {
+    all = "Puedes ir haciéndola fuera, pero dentro de la mazmorra también se consigue.",
+    some = "Puedes ir adelantando una parte fuera, pero dentro de la mazmorra también se consigue.",
 }
 
 local function QuestTooltip(owner, id, guess, done)
@@ -160,7 +165,9 @@ local function QuestTooltip(owner, id, guess, done)
     if mode == "dungeon" then
         for _, text in ipairs(ns.Objectives(id)) do GameTooltip:AddLine(text, 0.8, 0.8, 0.8, true) end
     end
-    if guess then GameTooltip:AddLine(GUESS_TEXT[guess], 0.8, 0.8, 0.8, true) end
+    local either = mode == "dungeon" and not done and ns.Dungeon(currentDungeon) and ns.Either(id, currentDungeon)
+    if either then GameTooltip:AddLine(EITHER_TEXT[either], 0.45, 0.80, 1, true)
+    elseif guess and guess ~= "both" then GameTooltip:AddLine(GUESS_TEXT[guess], 0.8, 0.8, 0.8, true) end
     GameTooltip:AddLine("Clic para ver su ficha", 0.6, 0.6, 0.6)
     GameTooltip:Show()
 end
@@ -318,6 +325,8 @@ local function RenderPreparation()
         verdict = ("|cff33ff33Has completado todas las misiones (%d).|r"):format(progress.done)
     elseif progress.none then
         verdict = Muted("No constan misiones para tu personaje.")
+    elseif plan.noEntry then
+        verdict = "|cff33ff33No hace falta entrar: lo que te queda ahora se puede hacer fuera.|r"
     elseif tooLow then
         verdict = "|cffff9933" .. tooLow .. ".|r"
     elseif plan.low > 0 and plan.pending == 0 then
@@ -448,11 +457,7 @@ local function RenderSection(key)
     end
 end
 
--- En la pestaña Mazmorras, la ficha dice si la misión es de dentro o de fuera
-local function PlaceText(id)
-    local place = mode == "dungeon" and ns.QuestPlace(id, currentDungeon)
-    if not place then return nil end
-    local name = ns.Dungeon(currentDungeon).name
+local function PhaseText(place, name)
     if place.phase == "accept" then
         return "|cffffd100Se hace dentro de " .. name .. ": llévala aceptada al entrar.|r"
             .. (place.guess and " " .. Muted(GUESS_TEXT[place.guess]) or "")
@@ -467,6 +472,20 @@ local function PlaceText(id)
         return "Se hace en otra mazmorra: " .. (place.other or "no consta") .. "."
     end
     return "|cff66ccffSe hace fuera de " .. name .. ": no hace falta entrar.|r"
+end
+
+-- En la pestaña Mazmorras, la ficha dice si la misión es de dentro o de fuera
+local function PlaceText(id)
+    local place = mode == "dungeon" and ns.QuestPlace(id, currentDungeon)
+    if not place then return nil end
+    local name = ns.Dungeon(currentDungeon).name
+    local either = place.phase and ns.Either(id, currentDungeon)
+    if either == "all" and place.phase ~= "inside" and place.phase ~= "unsure" then
+        return "|cff66ccffSe puede hacer dentro o fuera de " .. name .. ".|r"
+            .. (place.phase == "accept" and " Si quieres, ve haciéndola fuera; si no, llévala aceptada, que dentro también se consigue." or "")
+    end
+    local text = PhaseText(place, name)
+    return either and text .. " |cff66ccff" .. EITHER_TEXT[either] .. "|r" or text
 end
 
 local function RenderDetail()

@@ -431,8 +431,10 @@ local function Work(id, dungeon)
     local hit = workCache[key]
     if hit then return hit[1], hit[2], hit[3] end
     local here, both, other, unknown, any = false, false, nil, false, false
+    local either, total = 0, 0 -- objetivos que se cumplen tanto dentro como fuera, y cuántos hay
     EachObjective(id, function(ids, _, outside, known)
-        any = true
+        any, total = true, total + 1
+        if known and outside and ids[dungeon] then either = either + 1 end
         if not known then unknown = true
         elseif outside then
             both = both or ids[dungeon] == true
@@ -456,9 +458,19 @@ local function Work(id, dungeon)
             here, guess = true, "unknown" -- es de la mazmorra y no consta dónde: mejor llevarla
         end
     end
-    hit = { here and "inside" or other and "other" or "outside", not here and other or nil, guess }
+    hit = { here and "inside" or other and "other" or "outside", not here and other or nil, guess,
+            either > 0 and (either == total and "all" or "some") or nil }
     workCache[key] = hit
     return hit[1], hit[2], hit[3]
+end
+
+-- ¿Se puede hacer tanto dentro como fuera? "all", entera; "some", solo una parte; nil, no. Las piedras de
+-- energía de Uldaman (2418), por ejemplo, las sueltan los enanos de la mazmorra y los de la excavación.
+function ns.Either(id, dungeon)
+    local state = ns.State(id)
+    if state == "ready" or state == "done" then return nil end
+    Work(id, dungeon)
+    return workCache[dungeon .. ":" .. id][4]
 end
 
 -- Para la ruta (Route.lua)
@@ -797,12 +809,28 @@ function ns.TooLow(id)
     if from then return ("Espera antes de entrar: sus misiones piden nivel %d"):format(from), ("Misiones desde nivel %d"):format(from) end
 end
 
+-- ¿Se puede terminar fuera todo lo que ahora queda por hacer dentro? Entonces no hace falta entrar: ya llevas
+-- las misiones, todas valen igual fuera y no hay ninguna que coger dentro. result: lo de Sort o Prepare
+local function NoEntry(result, id)
+    local some = false
+    for _, item in ipairs(result.accept) do
+        if item.entry.mine and not item.low then
+            if item.state ~= "active" or ns.Either(item.entry.id, id) ~= "all" then return false end
+            some = true
+        end
+    end
+    for _, item in ipairs(result.inside) do
+        if item.entry.mine and not item.low and not ns.HardBlocked(item.entry.id) then return false end
+    end
+    return some and ns.CurrentDungeon() ~= id
+end
+
 -- Para las tarjetas: cuántas llevas ya, cuántas hay que llevar aceptadas, lo completado y cuántas piden más nivel
 function ns.DungeonCounts(id)
     local dungeon = ns.Dungeon(id)
     if not dungeon then return 0, 0, ns.DungeonProgress(id), 0 end
     local result = Sort(dungeon)
-    return result.have, result.total, ns.DungeonProgress(id), result.low
+    return result.have, result.total, ns.DungeonProgress(id), result.low, NoEntry(result, id)
 end
 
 -- Qué hay que hacer: "collect" (con el objeto), "kill", "object", "talk" o "event"
@@ -915,7 +943,7 @@ end
 -- outside: misiones de la mazmorra que se hacen enteras fuera; llevan outside y, si no se puede seguir, obstacle
 -- groups: por dónde empezar, por zona { name, items = { { id, state, source, unsure, leads } } }
 -- low, lowLevel: cuántas piden más nivel y el menor que piden; no cuentan en total ni en pending, porque no impiden entrar
--- pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
+-- noEntry: todo lo que queda ahora se puede hacer fuera · pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
 function ns.Prepare(id)
     local plan = { accept = {}, carried = {}, before = {}, inside = {}, outside = {}, unsure = {}, groups = {}, pending = 0, steps = 0, have = 0, total = 0, low = 0 }
     local dungeon = ns.Dungeon(id)
@@ -985,6 +1013,7 @@ function ns.Prepare(id)
             end
         end
     end
+    plan.noEntry = NoEntry(plan, id)
     -- las de fuera también se enseñan con lo pendiente, pero no cuentan para poder entrar
     for _, item in ipairs(plan.outside) do
         item.outside, item.obstacle = true, Obstacle(item)

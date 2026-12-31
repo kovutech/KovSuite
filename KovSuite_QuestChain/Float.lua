@@ -17,6 +17,7 @@ local Style = KovSuite.Style
 local Block, Text = Style.Block, Style.Text
 local PARCHMENT, PARCHMENT_HOVER, PARCHMENT_LATER = Style.COLORS.parchment, Style.COLORS.parchmentHover, { 0.86, 0.78, 0.60 }
 local GREEN, RED, BACK = Style.COLORS.green, Style.COLORS.red, Style.COLORS.iconBack
+local BLUE = { 0.13, 0.36, 0.50 }
 
 local WIDTH, HEAD_H, GAP, PAD = 290, 116, 4, 8
 local MAX_LIST_H = 420 -- alto máximo de la lista, si no se elige otro; con más, se desplaza con la rueda
@@ -144,6 +145,43 @@ local function LevelColor(level)
     return 1, 1, 1
 end
 
+-- Lo que se puede hacer tanto dentro como fuera: la etiqueta, la explicación y los sitios de fuera
+local function MarkEither(step)
+    local spots, count = {}, 0
+    for _, task in ipairs(step.tasks) do
+        if task.either then
+            count = count + 1
+            for _, spot in ipairs(task.place and task.place.outer or {}) do spots[#spots + 1] = spot end
+        end
+    end
+    if count == 0 then return end
+    local all = count == #step.tasks
+    step.either = all and "Dentro o fuera" or "Parte, dentro o fuera"
+    if step.tasks[1].section ~= "inside" and step.tasks[1].section ~= "again" then
+        step.eitherText = (all and "También se puede hacer dentro de " or "Una parte también se puede hacer dentro de ") .. data.name .. "."
+        return
+    end
+    -- la zona de fuera con más sitios
+    local zones, best, others = {}, nil, false
+    for _, spot in ipairs(spots) do
+        local zone = spot.zone or ns.MapName(spot.map)
+        if zone then
+            zones[zone] = (zones[zone] or 0) + 1
+            if not best or zones[zone] > zones[best] then best = zone end
+        end
+    end
+    for zone in pairs(zones) do others = others or zone ~= best end
+    step.outer = #spots > 0 and spots or nil
+    local where = "fuera" .. (best and ", en " .. best .. (others and " y otras zonas" or "") or "")
+    if data.within then
+        step.eitherText = (all and "Si no la terminas aquí, también se puede hacer " or "Una parte también se puede hacer ") .. where .. "."
+    else
+        step.eitherText = (all and "Si quieres, puedes ir haciéndola " or "Si quieres, puedes ir adelantando una parte ")
+            .. where .. ", pero dentro de la mazmorra también se consigue."
+    end
+    step.sub = (step.sub and step.sub .. "\n" or "") .. step.eitherText -- que se vea aunque no sea el paso actual
+end
+
 -- Cada paso es una acción: coger una misión, completar todos sus objetivos o entregarla.
 -- Los objetivos de una misión van en un solo paso, en el sitio del primero que toca; la flecha lleva a ese y, al
 -- terminarlo, al siguiente. Si unos son fuera y otros dentro, sale en las dos partes con el mismo número.
@@ -173,6 +211,8 @@ local function BuildSteps(list)
             step.detail = now .. "\n" .. step.detail
             step.title = "Completa " .. Quoted(quest)
         end
+        MarkEither(step)
+        if step.eitherText then step.detail = step.detail .. "\n" .. step.eitherText end
     end
 end
 
@@ -211,6 +251,13 @@ local function CanChoose(step)
     return (step.section == "before" or step.section == "after") and step.key ~= "enter" and FreeKey(step) ~= nil
 end
 
+-- El sitio más cercano del paso; si es de dentro pero también vale fuera, el de fuera
+local function StepSpot(step)
+    local spot = Route.Nearest(step.points, Route.Player())
+    if not spot and step.outer then spot = Route.Nearest(step.outer, Route.Player()) end
+    return spot
+end
+
 local function ShowTooltip(owner, step)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:SetText(step.title)
@@ -223,7 +270,8 @@ local function ShowTooltip(owner, step)
     else
         GameTooltip:AddLine(step.detail, 1, 1, 1, true)
     end
-    local spot = Route.Nearest(step.points, Route.Player())
+    if step.eitherText then GameTooltip:AddLine(step.eitherText, 0.45, 0.80, 1, true) end
+    local spot = StepSpot(step)
     if spot then
         GameTooltip:AddLine(("%s%s (%.1f, %.1f)"):format(spot.name and spot.name .. ", " or "",
             spot.zone or ns.MapName(spot.map) or "zona desconocida", spot.x, spot.y), 1, 0.82, 0, true)
@@ -238,7 +286,7 @@ end
 local function OnRowClick(row, button)
     local step = row.step
     if button == "RightButton" then
-        local spot = Route.Nearest(step.points, Route.Player())
+        local spot = StepSpot(step)
         if spot then ns.MarkSpot(spot, step.title) else Print("no constan las coordenadas de este paso: " .. step.title .. ".") end
         return
     end
@@ -280,6 +328,9 @@ local function GetRow(i)
     b.Elite = Text(b, "GameFontHighlightSmall")
     b.Elite:SetPoint("LEFT", b.EliteBack, "LEFT", 5, 0)
     b.Elite:SetText("ÉLITE: mejor en grupo")
+    b.EitherBack = Block(b, "BORDER", BLUE[1], BLUE[2], BLUE[3])
+    b.Either = Text(b, "GameFontHighlightSmall")
+    b.Either:SetPoint("LEFT", b.EitherBack, "LEFT", 5, 0)
     b.Sub = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft)
     b:SetScript("OnClick", OnRowClick)
     b:SetScript("OnEnter", function(self)
@@ -524,7 +575,9 @@ local function UpdateQuests(id)
     local all = plan.total > 0 and plan.have == plan.total
     local tooLow = not ns.DungeonProgress(id).complete and ns.TooLow(id)
     local text
-    if tooLow then
+    if plan.noEntry then
+        text = "|cff6fe06fNo hace falta entrar: se puede hacer fuera|r"
+    elseif tooLow then
         text = "|cffffcf5a" .. tooLow .. "|r"
     elseif all and plan.low > 0 then -- las que piden más nivel salen al pie (LevelNote)
         text = "|cff6fe06fPuedes entrar: llevas las que puedes coger ahora|r"
@@ -851,14 +904,20 @@ local function Layout(width)
         b.Distance:SetWidth(room)
         b.Title:SetWidth(width - SIDE - 18 - room)
         local height = 5 + b.Title:GetStringHeight()
-        if step.level then b.LevelBack:SetSize(b.Level:GetStringWidth() + 10, 15) end
-        if step.elite then
-            b.EliteBack:SetSize(b.Elite:GetStringWidth() + 10, 15)
-            b.EliteBack:ClearAllPoints()
-            if step.level then b.EliteBack:SetPoint("LEFT", b.LevelBack, "RIGHT", 4, 0)
-            else b.EliteBack:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", 0, -3) end
+        -- etiquetas bajo el título, una tras otra; la que no quepa pasa a la línea siguiente
+        local across, line = 0, 0
+        for _, tag in ipairs({ { step.level, b.LevelBack, b.Level }, { step.elite, b.EliteBack, b.Elite },
+                               { step.either, b.EitherBack, b.Either } }) do
+            if tag[1] then
+                local size = tag[3]:GetStringWidth() + 10
+                if across > 0 and across + size > width - SIDE - 12 then across, line = 0, line + 1 end
+                tag[2]:SetSize(size, 15)
+                tag[2]:ClearAllPoints()
+                tag[2]:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", across, -3 - 18 * line)
+                across = across + size + 4
+            end
         end
-        if step.level or step.elite then height = height + 18 end
+        if across > 0 then height = height + 18 * (line + 1) end
         local sub = b.Sub:GetText()
         if sub and sub ~= "" then
             b.Sub:SetWidth(width - SIDE - 12)
@@ -951,6 +1010,9 @@ local function Draw()
         end
         b.EliteBack:SetShown(step.elite == true)
         b.Elite:SetShown(step.elite == true)
+        b.EitherBack:SetShown(step.either ~= nil)
+        b.Either:SetShown(step.either ~= nil)
+        b.Either:SetText(step.either or "")
         b.Sub:SetText(now and step.detail .. (how and "\n" .. how or "") or step.sub or "")
         b:Show()
     end
