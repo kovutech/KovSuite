@@ -1,6 +1,6 @@
 # Changelog
 
-## [Sin publicar]
+## [0.7.0]
 - KovSuite_QuestChain: la ruta ya no pasa de largo por lo que tienes al lado para hacerlo a la vuelta si con ello solo se ahorran unos segundos. Al salir de Zul'Farrak mandaba primero a las Mil Agujas y dejaba las entregas de Gadgetzan para después.
 - KovSuite_QuestPlates: dentro de las mazmorras, la cuenta de la bolsa o la espada sale en más enemigos. Ahora se tiene en cuenta si son élite: en Zul'Farrak, los trols de «Temple trol» y los escarabajos tienen el mismo nivel y salía la bolsa sin número.
 - KovSuite_QuestChain: las misiones que se pueden hacer tanto dentro como fuera de la mazmorra, como «Las piedras de energía» de Uldaman, llevan la etiqueta «Dentro o fuera» en la lista flotante y en la pantalla de la mazmorra. Si solo es una parte de los objetivos, lo dice. La lista dice que puedes ir haciéndolas fuera si quieres, y en qué zona, aunque dentro también se consiguen. Con el clic derecho se marca el sitio de fuera. Si todo lo que queda dentro se puede hacer también fuera, ya no manda entrar: la flecha lleva al sitio de fuera y dice «No hace falta entrar».
