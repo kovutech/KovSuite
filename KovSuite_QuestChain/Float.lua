@@ -3,6 +3,8 @@
 -- la entrada, lo de dentro y lo que se entrega al salir. El orden lo calcula Route.lua para andar lo
 -- menos posible y la flecha (Arrow.lua) lleva siempre al primer paso. Las de élite van donde toque,
 -- marcadas en rojo. Si haces clic en otro paso, se va antes a ese y se recalcula el resto.
+-- Tiene tres vistas (floatView, se elige en Options.lua): "classic", con todo el texto; "path", con la cadena
+-- de cada misión en cuadros, y "goal", con una tarjeta por cada misión de la mazmorra.
 -- Se abre desde la pantalla de la mazmorra o con /kqc flotante, y sigue abierta al cerrar la ventana
 -- principal y entre sesiones.
 
@@ -18,6 +20,12 @@ local Block, Text = Style.Block, Style.Text
 local PARCHMENT, PARCHMENT_HOVER, PARCHMENT_LATER = Style.COLORS.parchment, Style.COLORS.parchmentHover, { 0.86, 0.78, 0.60 }
 local GREEN, RED, BACK = Style.COLORS.green, Style.COLORS.red, Style.COLORS.iconBack
 local BLUE = { 0.13, 0.36, 0.50 }
+local VIOLET = { 0.36, 0.22, 0.48 }
+-- Para qué sirve cada misión (ns.Chain), en las vistas "path" y "goal"
+local KINDS = {
+    lead = { "Previa", VIOLET }, inside = { "Mazmorra", Style.COLORS.blue },
+    outside = { "Se hace fuera", Style.COLORS.blue }, follow = { "Continúa", Style.COLORS.brown },
+}
 
 local WIDTH, HEAD_H, GAP, PAD = 290, 116, 4, 8
 local MAX_LIST_H = 420 -- alto máximo de la lista, si no se elige otro; con más, se desplaza con la rueda
@@ -36,6 +44,7 @@ local win
 local rows, heads = {}, {} -- piezas de la lista, que se reutilizan
 local data             -- lo que devuelve Route.Build
 local steps = {}       -- lo que se enseña, en orden: { key, tasks, title, sub, detail, elite, section, spots, points }
+local shown = {}       -- filas que se ven: { step, head (título encima), goal (misión de la mazmorra, si es una tarjeta) }
 local order = {}       -- claves de los pasos en el orden que se sigue
 local chosen           -- clave del paso que has elegido tú, o nil
 local note             -- aviso del pie: las que piden más nivel, o nil
@@ -114,6 +123,7 @@ local function Describe(step)
         local state = ns.State(task.quest)
         if state ~= "ready" and state ~= "active" then
             -- sin llevar la misión, matar al enemigo o buscar el objeto no cuenta
+            step.missing = true
             local missing = "Para " .. Quoted(task.quest) .. ", que aún no has cogido. Sin llevarla no cuenta."
             return title, (short and short .. "\n" or "") .. missing, missing .. (detail and "\n" .. detail or "")
         end
@@ -182,6 +192,21 @@ local function MarkEither(step)
     step.sub = (step.sub and step.sub .. "\n" or "") .. step.eitherText -- que se vea aunque no sea el paso actual
 end
 
+-- Las que no son de la mazmorra y solo están para poder coger una que sí lo es: que se vea por qué salen
+local function MarkLead(step)
+    local quest = step.tasks[1].quest
+    local lead = quest and ns.LeadsTo(data.id)[quest]
+    if not lead then return end
+    step.lead = "Previa"
+    step.leadText = ("No es de la mazmorra, pero lleva a %s%s, de %s."):format(Quoted(lead.id),
+        lead.count > 1 and (" y %d más"):format(lead.count - 1) or "", data.name)
+end
+
+local function Joined(text, more)
+    if not more then return text or "" end
+    return (text and text ~= "" and text .. "\n" or "") .. more
+end
+
 -- Cada paso es una acción: coger una misión, completar todos sus objetivos o entregarla.
 -- Los objetivos de una misión van en un solo paso, en el sitio del primero que toca; la flecha lleva a ese y, al
 -- terminarlo, al siguiente. Si unos son fuera y otros dentro, sale en las dos partes con el mismo número.
@@ -213,6 +238,7 @@ local function BuildSteps(list)
         end
         MarkEither(step)
         if step.eitherText then step.detail = step.detail .. "\n" .. step.eitherText end
+        MarkLead(step)
     end
 end
 
@@ -222,6 +248,38 @@ local function WhereText(step, continent, x, y, map)
     if not spot then return "" end
     if distance and spot.map == map then return Arrow.DistanceText(distance) end
     return ns.MapName(spot.map) or spot.zone or ""
+end
+
+function Float.View()
+    local view = DB().floatView
+    return (view == "path" or view == "goal") and view or "classic"
+end
+
+-- Qué filas se ven. En "goal", el paso actual y una tarjeta por misión de la mazmorra, con lo primero que le toca
+local SECTIONS = { before = "Fuera", inside = "Dentro", after = "Al salir", again = "Dentro, en otra visita" }
+local WHEN = { before = "", inside = "Dentro: ", after = "Al salir: ", again = "En otra visita: " }
+
+local function BuildShown()
+    shown = {}
+    if Float.View() ~= "goal" then
+        local section
+        for i, step in ipairs(steps) do
+            shown[i] = { step = step, head = step.section ~= section and (SECTIONS[step.section] or "") or nil }
+            section = step.section
+        end
+        return
+    end
+    shown[1] = { step = steps[1], head = "Ahora" }
+    local seen = {}
+    for _, step in ipairs(steps) do
+        local quest = step.tasks[1].quest
+        local chain = quest and ns.Chain(quest, data.id)
+        local goal = chain and chain.target
+        if goal and not seen[goal] then
+            seen[goal] = true
+            shown[#shown + 1] = { step = step, goal = goal, head = #shown == 1 and "Misiones de " .. data.name or nil }
+        end
+    end
 end
 
 local progress     -- pasos de toda la mazmorra, hechos y por hacer (Route.Progress)
@@ -258,6 +316,45 @@ local function StepSpot(step)
     return spot
 end
 
+local TICKED = "|TInterface\\RaidFrame\\ReadyCheck-Ready:13:13|t "
+local UNTICKED = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:13:13|t "
+local HERE = "|TInterface\\ChatFrame\\ChatFrameExpandArrow:13:13|t "
+local EMPTY = "|TInterface\\Common\\spacer:13:13|t "
+
+-- La cadena entera en el tooltip: qué va antes, quién da cada una y qué se abre después
+local MAX_WITH_GIVER = 10 -- con más misiones, solo sus nombres
+
+local function AddChain(quest)
+    local chain = ns.Chain(quest, data.id)
+    if not chain then return end
+    local count = #chain.steps
+    if count > 1 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("La cadena", 1, 0.84, 0.42)
+        for _, step in ipairs(chain.steps) do
+            local here, level = step.id == quest, QuestLevel(step.id)
+            local r, g, b = 0.75, 0.70, 0.60
+            if step.done then r, g, b = 0.66, 1, 0.54
+            elseif here then r, g, b = 1, 0.84, 0.42
+            elseif step.id == chain.target then r, g, b = 0.49, 0.77, 0.92 end
+            GameTooltip:AddDoubleLine((step.done and TICKED or here and HERE or EMPTY) .. ns.Title(step.id) .. Part(step.id),
+                level and "Nivel " .. level or "", r, g, b, 0.75, 0.70, 0.60)
+            if not step.done and count <= MAX_WITH_GIVER then
+                local who = ns.BestSource(ns.Starters(step.id))
+                if who then GameTooltip:AddLine(EMPTY .. WhoTitle(who), 0.6, 0.6, 0.6) end
+            end
+        end
+    end
+    if chain.kind == "lead" and ns.WorkIn(chain.target, data.id) == "inside" then
+        local text = ns.Objectives(chain.target)[1]
+        GameTooltip:AddLine("Dentro de " .. data.name .. ": " .. (text or "se completa allí."), 0.49, 0.77, 0.92, true)
+    end
+    for _, id in ipairs(chain.next) do GameTooltip:AddLine("Después abre " .. Quoted(id), 1, 0.82, 0, true) end
+    if chain.level > (UnitLevel("player") or 0) then
+        GameTooltip:AddLine(("Para toda la cadena hace falta nivel %d."):format(chain.level), 1, 0.35, 0.25, true)
+    end
+end
+
 local function ShowTooltip(owner, step)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:SetText(step.title)
@@ -267,10 +364,16 @@ local function ShowTooltip(owner, step)
     if task.kind == "work" then
         GameTooltip:AddLine("Para " .. Quoted(task.quest), 1, 1, 1, true)
         GameTooltip:AddLine(AllObjectives(task.quest, ON_DARK) or ns.Objectives(task.quest)[1] or "", 1, 1, 1, true)
+        if step.missing then GameTooltip:AddLine("Aún no la has cogido. Sin llevarla no cuenta.", 1, 0.35, 0.25, true) end
     else
         GameTooltip:AddLine(step.detail, 1, 1, 1, true)
     end
+    if step.leadText then GameTooltip:AddLine(step.leadText, 0.80, 0.68, 1, true) end
     if step.eitherText then GameTooltip:AddLine(step.eitherText, 0.45, 0.80, 1, true) end
+    if task.quest and Float.View() ~= "classic" then
+        AddChain(task.quest)
+        GameTooltip:AddLine(" ")
+    end
     local spot = StepSpot(step)
     if spot then
         GameTooltip:AddLine(("%s%s (%.1f, %.1f)"):format(spot.name and spot.name .. ", " or "",
@@ -302,6 +405,60 @@ local function OnRowClick(row, button)
     Float.Solve(true)
 end
 
+-- La cadena en cuadros: en verde, lo hecho; en ámbar, esta; al final, la de la mazmorra, con su llave
+local CELL_DONE, CELL_NOW, CELL_LATER = GREEN, { 0.85, 0.54, 0 }, { 0.66, 0.56, 0.38 }
+local KEY = 13
+
+local function PaintChain(frame, chain, room)
+    local count = chain and chain.at and #chain.steps or 0
+    local size = count > 1 and math.min(math.floor((room - KEY) / (count - 1)) - 2, 9) or 0
+    if size < 3 then return nil end -- una sola misión, o tantas que no se distinguirían
+    for i = 1, math.max(count - 1, #frame.cells) do
+        local cell = frame.cells[i]
+        if i < count then
+            if not cell then
+                cell = Block(frame, "ARTWORK", 1, 1, 1)
+                frame.cells[i] = cell
+            end
+            local c = chain.steps[i].done and CELL_DONE or i == chain.at and CELL_NOW or CELL_LATER
+            cell:SetVertexColor(c[1], c[2], c[3], 1)
+            cell:SetSize(size, 9)
+            cell:ClearAllPoints()
+            cell:SetPoint("LEFT", (i - 1) * (size + 2), 0)
+            cell:Show()
+        elseif cell then
+            cell:Hide()
+        end
+    end
+    frame.Key:ClearAllPoints()
+    frame.Key:SetPoint("LEFT", (count - 1) * (size + 2), 0)
+    return (count - 1) * (size + 2) + KEY
+end
+
+-- Coger, hacer y entregar; las que solo son hablar no tienen nada que hacer
+local STAGE_W = 52
+
+local function PaintStages(frame, quest)
+    local done, total = 0, 3
+    for _, item in ipairs(progress.quests) do
+        if item.id == quest then done, total = item.done, item.total break end
+    end
+    local names = total == 2 and { "Coger", "Entregar" } or { "Coger", "Hacer", "Entregar" }
+    for i = 1, 3 do
+        local stage = frame.stages[i]
+        stage.Back:SetShown(names[i] ~= nil)
+        stage.Text:SetShown(names[i] ~= nil)
+        if names[i] then
+            local past = i <= done
+            local c, ink = past and GREEN or CELL_LATER, past and { 1, 1, 1 } or Style.COLORS.ink
+            stage.Back:SetVertexColor(c[1], c[2], c[3], 1)
+            stage.Text:SetTextColor(ink[1], ink[2], ink[3])
+            stage.Text:SetText(names[i])
+        end
+    end
+    return #names * (STAGE_W + 2) - 2
+end
+
 local function GetRow(i)
     if rows[i] then return rows[i] end
     local b = CreateFrame("Button", nil, win.List)
@@ -331,6 +488,30 @@ local function GetRow(i)
     b.EitherBack = Block(b, "BORDER", BLUE[1], BLUE[2], BLUE[3])
     b.Either = Text(b, "GameFontHighlightSmall")
     b.Either:SetPoint("LEFT", b.EitherBack, "LEFT", 5, 0)
+    b.LeadBack = Block(b, "BORDER", VIOLET[1], VIOLET[2], VIOLET[3])
+    b.Lead = Text(b, "GameFontHighlightSmall")
+    b.Lead:SetPoint("LEFT", b.LeadBack, "LEFT", 5, 0)
+    b.MissingBack = Block(b, "BORDER", RED[1], RED[2], RED[3])
+    b.Missing = Text(b, "GameFontHighlightSmall")
+    b.Missing:SetPoint("LEFT", b.MissingBack, "LEFT", 5, 0)
+    b.Missing:SetText("Sin coger")
+    b.Chain = CreateFrame("Frame", nil, b)
+    b.Chain.cells = {}
+    b.Chain.Key = b.Chain:CreateTexture(nil, "ARTWORK")
+    b.Chain.Key:SetTexture(Style.ICONS .. "INV_Misc_Key_04")
+    b.Chain.Key:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b.Chain.Key:SetSize(KEY, KEY)
+    b.Stages = CreateFrame("Frame", nil, b)
+    b.Stages.stages = {}
+    for k = 1, 3 do
+        local stage = { Back = Block(b.Stages, "BORDER", 1, 1, 1), Text = Text(b.Stages, "GameFontHighlightSmall", STAGE_W, Style.COLORS.ink, 1) }
+        stage.Back:SetPoint("LEFT", (k - 1) * (STAGE_W + 2), 0)
+        stage.Back:SetSize(STAGE_W, 15)
+        stage.Text:SetPoint("CENTER", stage.Back)
+        stage.Text:SetJustifyH("CENTER")
+        b.Stages.stages[k] = stage
+    end
+    b.Hint = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft, 1)
     b.Sub = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft)
     b:SetScript("OnClick", OnRowClick)
     b:SetScript("OnEnter", function(self)
@@ -349,8 +530,8 @@ end
 local function UpdateDistances()
     local continent, x, y = Route.Player()
     local map = ns.PlayerMap()
-    for i, step in ipairs(steps) do
-        local b, text = rows[i], WhereText(step, continent, x, y, map)
+    for i, item in ipairs(shown) do
+        local b, text = rows[i], WhereText(item.step, continent, x, y, map)
         if b and b.where ~= text then
             b.where = text
             b.Distance:SetText(text)
@@ -556,8 +737,6 @@ local function ShouldRethink()
     return solvedAt[1] ~= continent or (solvedAt[2] - x) ^ 2 + (solvedAt[3] - y) ^ 2 > RETHINK_MOVED ^ 2
 end
 
-local TICKED = "|TInterface\\RaidFrame\\ReadyCheck-Ready:13:13|t "
-local UNTICKED = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:13:13|t "
 
 -- Cuántas de las que hay que llevar aceptadas ya tienes, con las mismas cuentas que la pantalla de Mazmorras
 local function UpdateQuests(id)
@@ -615,7 +794,7 @@ local function Create()
         Place()
     end)
     Style.Wood(win)
-    win.Name = Text(win, "GameFontNormal", WIDTH - 66, nil, 1)
+    win.Name = Text(win, "GameFontNormal", WIDTH - 88, nil, 1)
     win.Name:SetPoint("TOPLEFT", 11, -9)
     win.Step = Text(win, "GameFontHighlightSmall", WIDTH - 22, nil, 1)
     win.Step:SetPoint("TOPLEFT", 11, -57)
@@ -692,6 +871,19 @@ local function Create()
         GameTooltip:Show()
     end)
     compare:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local options = CreateFrame("Button", nil, win)
+    options:SetSize(18, 18)
+    options:SetPoint("TOPRIGHT", -54, -7)
+    options:SetNormalTexture(Style.ICONS .. "INV_Misc_Gear_01")
+    options:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    options:SetScript("OnClick", function() ns.Options.Toggle() end)
+    options:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Opciones de la lista")
+        GameTooltip:AddLine("Elige cómo se ve: completa, con el camino de cada misión o agrupada.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    options:SetScript("OnLeave", function() GameTooltip:Hide() end)
     win.Scroll, win.List = Style.Scroll(win, WIDTH - 2 * PAD)
     win.Scroll:SetPoint("TOPLEFT", PAD, -HEAD_H)
     win.Empty = Text(win, "GameFontHighlightSmall", WIDTH - 24)
@@ -784,7 +976,7 @@ local function SetContentHeight(used)
 end
 
 local function ShowMessage(text)
-    steps, order, data = {}, {}, nil
+    steps, shown, order, data = {}, {}, {}, nil
     Route.Cancel()
     plan, planKey, plannedAt, riding = nil, nil, nil, nil
     Travel.Cancel()
@@ -858,7 +1050,6 @@ end
 ---------------------------------------------------------------------
 -- Contenido
 ---------------------------------------------------------------------
-local SECTIONS = { before = "Fuera", inside = "Dentro", after = "Al salir", again = "Dentro, en otra visita" }
 
 local function WaitingText(n) return n > 0 and "|cffff9933No disponibles por ahora: " .. n .. "|r" or "" end
 
@@ -882,17 +1073,17 @@ end
 -- Coloca los títulos de cada parte y las filas, cada una tan alta como su texto.
 -- Devuelve el alto de todo.
 local function Layout(width)
-    local top, headCount, section = 0, 0, nil
-    for i, step in ipairs(steps) do
-        local b = rows[i]
-        if step.section ~= section then
-            section, headCount = step.section, headCount + 1
+    local top, headCount = 0, 0
+    for i, item in ipairs(shown) do
+        local step, b = item.step, rows[i]
+        if item.head then
+            headCount = headCount + 1
             local head = heads[headCount]
             if not head then
                 head = Text(win.List, "GameFontNormal", nil, nil, 1)
                 heads[headCount] = head
             end
-            head:SetText(SECTIONS[section] or "")
+            head:SetText(item.head)
             head:ClearAllPoints()
             head:SetPoint("TOPLEFT", 2, -top - 3)
             head:Show()
@@ -906,16 +1097,39 @@ local function Layout(width)
         local height = 5 + b.Title:GetStringHeight()
         -- etiquetas bajo el título, una tras otra; la que no quepa pasa a la línea siguiente
         local across, line = 0, 0
-        for _, tag in ipairs({ { step.level, b.LevelBack, b.Level }, { step.elite, b.EliteBack, b.Elite },
-                               { step.either, b.EitherBack, b.Either } }) do
-            if tag[1] then
-                local size = tag[3]:GetStringWidth() + 10
-                if across > 0 and across + size > width - SIDE - 12 then across, line = 0, line + 1 end
-                tag[2]:SetSize(size, 15)
-                tag[2]:ClearAllPoints()
-                tag[2]:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", across, -3 - 18 * line)
+        local space = width - SIDE - 12
+        for _, tag in ipairs({ { b.LevelBack, b.Level }, { b.LeadBack, b.Lead }, { b.EliteBack, b.Elite },
+                               { b.EitherBack, b.Either }, { b.MissingBack, b.Missing } }) do
+            if tag[1]:IsShown() then
+                local size = tag[2]:GetStringWidth() + 10
+                if across > 0 and across + size > space then across, line = 0, line + 1 end
+                tag[1]:SetSize(size, 15)
+                tag[1]:ClearAllPoints()
+                tag[1]:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", across, -3 - 18 * line)
                 across = across + size + 4
             end
+        end
+        -- detrás de las etiquetas, la cadena, lo que falta y a cuál sigue o abre; si no cabe, en otra línea
+        local function Put(region, size)
+            if across > 0 and across + size > space then across, line = 0, line + 1 end
+            region:SetSize(size, 15)
+            region:ClearAllPoints()
+            region:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", across, -3 - 18 * line)
+            region:Show()
+            across = across + size + 6
+        end
+        b.Chain:Hide()
+        b.Stages:Hide()
+        if b.chain then
+            local room = space - across
+            local size = PaintChain(b.Chain, b.chain, room >= 60 and room or space)
+            if size then Put(b.Chain, size) end
+        end
+        if item.goal and not b.chain then Put(b.Stages, PaintStages(b.Stages, item.goal)) end
+        if b.Hint:IsShown() then
+            b.Hint:SetWidth(0)
+            local room = space - across
+            Put(b.Hint, math.min(b.Hint:GetStringWidth() + 2, room >= 90 and room or space))
         end
         if across > 0 then height = height + 18 * (line + 1) end
         local sub = b.Sub:GetText()
@@ -987,7 +1201,10 @@ local function Draw()
 
     local continent, x, y = Route.Player()
     local map = ns.PlayerMap()
-    for i, step in ipairs(steps) do
+    local view = Float.View()
+    BuildShown()
+    for i, item in ipairs(shown) do
+        local step, goal = item.step, item.goal
         local b, now = GetRow(i), i == 1
         b.step = step
         b.color = now and PARCHMENT or PARCHMENT_LATER
@@ -996,27 +1213,65 @@ local function Draw()
         b.Side:SetVertexColor(side[1], side[2], side[3], 1)
         local first = step.tasks[1]
         local action = first.quest and first.kind .. first.quest -- entrar en la mazmorra no lleva número
+        if goal then action = nil end -- la tarjeta es una misión, no un paso
         if action and not numbers[action] then numbers[action], number = number, number + 1 end
         b.Number:SetText(action and numbers[action] or "")
-        b.Title:SetText(step.title)
+        b.Title:SetText(goal and ns.Title(goal) .. Part(goal) or step.title)
         if b.Title.SetMaxLines then b.Title:SetMaxLines(now and 2 or 1) end
         b.where = WhereText(step, continent, x, y, map)
         b.Distance:SetText(b.where)
-        b.LevelBack:SetShown(step.level ~= nil)
-        b.Level:SetShown(step.level ~= nil)
-        if step.level then
-            b.Level:SetText("Nivel " .. step.level)
-            b.Level:SetTextColor(LevelColor(step.level))
+        local level = step.level
+        if goal then level = QuestLevel(goal) end
+        b.LevelBack:SetShown(level ~= nil)
+        b.Level:SetShown(level ~= nil)
+        if level then
+            b.Level:SetText("Nivel " .. level)
+            b.Level:SetTextColor(LevelColor(level))
         end
         b.EliteBack:SetShown(step.elite == true)
         b.Elite:SetShown(step.elite == true)
         b.EitherBack:SetShown(step.either ~= nil)
         b.Either:SetShown(step.either ~= nil)
         b.Either:SetText(step.either or "")
-        b.Sub:SetText(now and step.detail .. (how and "\n" .. how or "") or step.sub or "")
+        b.Elite:SetText(view == "classic" and "ÉLITE: mejor en grupo" or "ÉLITE")
+        local tag, color, hint, chain, sub = step.lead, VIOLET, nil, nil, nil
+        if view == "classic" then
+            sub = Joined(now and step.detail or step.sub, step.leadText)
+        else
+            chain = first.quest and ns.Chain(first.quest, data.id)
+            local kind = chain and KINDS[goal and chain.kind == "lead" and (ns.WorkIn(goal, data.id) == "inside" and "inside" or "outside") or chain.kind]
+            tag, color = kind and kind[1], kind and kind[2] or VIOLET
+            if goal then
+                tag = chain.kind == "follow" and tag or nil -- las demás son todas de la mazmorra: se ve en el título de la parte
+                sub = (now and "" or WHEN[step.section] or "") .. step.title
+                if chain.kind ~= "lead" then chain = nil end -- ya no le falta ninguna antes: coger, hacer y entregar
+            else
+                if chain and chain.kind == "lead" and chain.at then tag = ("%s · %d de %d"):format(tag, chain.at, #chain.steps) end
+                if chain and chain.kind == "lead" then hint = "Abre " .. ns.Title(chain.target)
+                elseif chain and chain.kind == "follow" and chain.from then hint = "Sigue a " .. ns.Title(chain.from)
+                elseif chain and chain.next[1] then hint = "Abre " .. ns.Title(chain.next[1]) end
+                if chain and chain.kind ~= "lead" then chain = nil end
+                if now then
+                    sub = step.detail
+                elseif chain then
+                    hint = nil -- ya lo dicen los cuadros; el nombre sale en el paso actual y al pasar el ratón
+                end
+            end
+        end
+        b.chain = chain
+        b.LeadBack:SetShown(tag ~= nil)
+        b.Lead:SetShown(tag ~= nil)
+        b.Lead:SetText(tag or "")
+        b.LeadBack:SetVertexColor(color[1], color[2], color[3], 1)
+        local missing = view == "path" and step.missing == true and not now
+        b.MissingBack:SetShown(missing)
+        b.Missing:SetShown(missing)
+        b.Hint:SetShown(hint ~= nil)
+        b.Hint:SetText(hint or "")
+        b.Sub:SetText((sub or "") .. (now and how and "\n" .. how or ""))
         b:Show()
     end
-    for i = #steps + 1, #rows do rows[i]:Hide() end
+    for i = #shown + 1, #rows do rows[i]:Hide() end
 
     Fit()
     if shownKey ~= steps[1].key then -- otro paso: que se vea sin tener que subir
@@ -1118,7 +1373,7 @@ function Float.IsShown(id) return DB().float == true and DB().floatDungeon == id
 
 local function Forget()
     chosen, way, wayKey, waySpot = nil, nil, nil, nil
-    steps, order, data = {}, {}, nil
+    steps, shown, order, data = {}, {}, {}, nil
     plan, planKey, plannedAt, riding = nil, nil, nil, nil
     Route.Cancel()
     Travel.Cancel()
@@ -1145,6 +1400,15 @@ end
 -- Desde la pantalla de una mazmorra: la pone en la lista o, si ya estaba, la cierra
 function Float.Toggle(id)
     if Float.IsShown(id) then Float.Hide() else Float.Show(id) end
+end
+
+-- Cambia la vista sin recalcular la ruta
+function Float.SetView(view)
+    DB().floatView = view
+    if win and win:IsShown() and data and #steps > 0 then
+        Draw()
+        win.Scroll:SetVerticalScroll(0)
+    end
 end
 
 -- /kqc flotante: con la última mazmorra que tuvo

@@ -11,7 +11,8 @@ local Style = KovSuite.Style
 local Compare = {}
 ns.Compare = Compare
 
-local WIDTH, HEIGHT, PAD = 400, 440, 12
+local WIDTH, HEIGHT, PAD = 460, 460, 12
+local CARD = WIDTH - 2 * PAD - 22 -- ancho de cada tarjeta
 local win, cards = nil, {}
 local pending        -- falta el resultado de la foto: sin pedir o sin contestar
 local tries = 0      -- veces que se ha pedido: si algo falla, no se insiste sin fin
@@ -26,21 +27,36 @@ end
 local function Card(i)
     if cards[i] then return cards[i] end
     local c = CreateFrame("Frame", nil, win.List)
-    c:SetWidth(WIDTH - 2 * PAD - 22)
+    c:SetWidth(CARD)
     c.Fill = Style.Block(c, "BACKGROUND", 0, 0, 0, 0.35)
     c.Fill:SetAllPoints()
     c.Side = Style.Block(c, "ARTWORK", 1, 1, 1)
     c.Side:SetPoint("TOPLEFT")
     c.Side:SetPoint("BOTTOMLEFT")
     c.Side:SetWidth(4)
-    c.Title = Style.Text(c, "GameFontNormal", WIDTH - 2 * PAD - 150)
+    c.Title = Style.Text(c, "GameFontNormal", CARD - 130)
     c.Title:SetPoint("TOPLEFT", 12, -7)
     c.Time = c:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     c.Time:SetPoint("TOPRIGHT", -8, -7)
-    c.Body = Style.Text(c, "GameFontHighlightSmall", WIDTH - 2 * PAD - 44)
-    c.Body:SetPoint("TOPLEFT", c.Title, "BOTTOMLEFT", 0, -5)
+    c.Time:SetJustifyH("RIGHT")
+    c.lines = {}
     cards[i] = c
     return c
+end
+
+-- Cada línea es un texto aparte: si no cabe y sigue en otra, conserva su sangría
+local function Line(c, n, text, indent, y)
+    local t = c.lines[n]
+    if not t then
+        t = Style.Text(c, "GameFontHighlightSmall")
+        c.lines[n] = t
+    end
+    t:SetWidth(CARD - 20 - indent)
+    t:ClearAllPoints()
+    t:SetPoint("TOPLEFT", 12 + indent, -y)
+    t:SetText(text)
+    t:Show()
+    return y + t:GetStringHeight()
 end
 
 local function Message(text)
@@ -54,18 +70,23 @@ local function Draw(result)
     win.Info:SetText(("Andas a %.1f m/s · vuelas a %.1f m/s%s"):format(info.speed, info.fly, info.hearth and "\n" .. info.hearth or ""))
     local top, best = 0, result.options[1] and result.options[1].seconds or 0
     for i, option in ipairs(result.options) do
-        local c, lines = Card(i), {}
+        local c, n = Card(i), 0
         c.Title:SetText(option.title)
-        c.Time:SetText(Exact(option.seconds) .. (i > 1 and " |cffb0a080(+" .. Exact(option.seconds - best) .. ")|r" or ""))
-        for k, leg in ipairs(option.legs) do
-            lines[#lines + 1] = ("%d. %s: |cffffffff%s|r"):format(k, leg.text or "Ve hasta el sitio", Exact(leg.seconds or 0))
-            if leg.why then lines[#lines + 1] = "    |cffb0a080" .. leg.why .. "|r" end
+        c.Time:SetText(Exact(option.seconds) .. (i > 1 and "\n|cffb0a080(+" .. Exact(option.seconds - best) .. ")|r" or ""))
+        local y = 7 + math.max(c.Title:GetStringHeight(), c.Time:GetStringHeight()) + 1
+        local function Add(text, indent, gap)
+            n = n + 1
+            y = Line(c, n, text, indent, y + gap)
         end
-        if option.chosen then lines[#lines + 1] = "|cff6fe06fEs la que sigue la flecha.|r" end
-        if option.note then lines[#lines + 1] = "|cffffd100" .. option.note .. "|r" end
-        c.Body:SetText(table.concat(lines, "\n"))
+        for k, leg in ipairs(option.legs) do
+            Add(("%d. %s: |cffffffff%s|r"):format(k, leg.text or "Ve hasta el sitio", Exact(leg.seconds or 0)), 0, 5)
+            if leg.why then Add("|cffb0a080" .. leg.why .. "|r", 14, 1) end
+        end
+        if option.chosen then Add("|cff6fe06fEs la que sigue la flecha.|r", 0, 6) end
+        if option.note then Add("|cffffd100" .. option.note .. "|r", 0, 6) end
+        for k = n + 1, #c.lines do c.lines[k]:Hide() end
         if option.chosen then c.Side:SetVertexColor(0.43, 0.88, 0.43) else c.Side:SetVertexColor(0.45, 0.36, 0.22) end
-        local height = c.Title:GetStringHeight() + c.Body:GetStringHeight() + 20
+        local height = y + 8
         c:SetHeight(height)
         c:ClearAllPoints()
         c:SetPoint("TOPLEFT", 0, -top)
@@ -140,7 +161,7 @@ local function Create()
     win.Info:SetPoint("TOPLEFT", PAD, -53)
     local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -1, -1)
-    win.Scroll, win.List = Style.Scroll(win, WIDTH - 2 * PAD - 22)
+    win.Scroll, win.List = Style.Scroll(win, CARD)
     win.Scroll:SetPoint("TOPLEFT", PAD, -86)
     win.Scroll:SetPoint("BOTTOMRIGHT", -PAD - 22, PAD)
     local clock = 0

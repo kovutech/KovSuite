@@ -1,5 +1,10 @@
 # Changelog
 
+## [Sin publicar]
+- KovSuite_QuestChain: la lista flotante se puede ver de tres formas, que se eligen con el engranaje de la lista o con `/kqc opciones`. «Completa» es la de siempre. «Camino en cada fila» acorta las filas: una etiqueta dice para qué sirve la misión y unos cuadros, cuánto falta para llegar a la de la mazmorra. «Agrupada por misión» enseña el paso actual y una tarjeta por cada misión de la mazmorra, con lo que le falta. En las dos nuevas, al pasar el ratón sale la cadena entera, con el nivel de cada misión y quién la da.
+- KovSuite_QuestChain: en la lista flotante, las misiones que no son de la mazmorra pero abren una que sí lo es llevan la etiqueta «Previa» y dicen a cuál llevan. «Pilones extraños», de Shen'dralas, salía en la lista de Maraudon sin explicar por qué.
+- KovSuite_QuestChain: en la ventana «Comparar viajes» el título de cada opción ya no se monta sobre el tiempo, y el texto se lee mejor: la ventana es más ancha, los tramos van separados y las líneas largas conservan la sangría.
+
 ## [0.7.0]
 - KovSuite_QuestChain: la ruta ya no pasa de largo por lo que tienes al lado para hacerlo a la vuelta si con ello solo se ahorran unos segundos. Al salir de Zul'Farrak mandaba primero a las Mil Agujas y dejaba las entregas de Gadgetzan para después.
 - KovSuite_QuestPlates: dentro de las mazmorras, la cuenta de la bolsa o la espada sale en más enemigos. Ahora se tiene en cuenta si son élite: en Zul'Farrak, los trols de «Temple trol» y los escarabajos tienen el mismo nivel y salía la bolsa sin número.

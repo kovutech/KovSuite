@@ -18,5 +18,6 @@ Travel.lua
 Route.lua
 Arrow.lua
 Float.lua
+Options.lua
 Compare.lua
 Minimap.lua

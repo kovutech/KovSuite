@@ -7,6 +7,7 @@
 --   /kqc mazmorra <nombre>   abre una mazmorra o banda
 --   /kqc limpiar    abandona las misiones que no son de mazmorra ni llevan a una
 --   /kqc flotante   abre o cierra la lista flotante con la ruta de una mazmorra
+--   /kqc opciones   elige cómo se ve la lista flotante
 --   /kqc flecha     muestra u oculta la flecha de la lista flotante
 --   /kqc color      elige el color y la opacidad de la flecha (/kqc color normal los deja como al principio)
 --   /kqc marcar     marca también cada paso en Zygor, TomTom o el mapa
@@ -1062,6 +1063,7 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         print("  /kqc mazmorra <nombre> - prepara una mazmorra o banda y enseña sus misiones")
         print("  /kqc limpiar - revisa el diario y abandona las misiones que no son de mazmorra ni llevan a una")
         print("  /kqc flotante - abre o cierra la lista flotante con la ruta de una mazmorra")
+        print("  /kqc opciones - elige cómo se ve la lista flotante: completa, con el camino o agrupada")
         print("  /kqc flecha - muestra u oculta la flecha que lleva al paso actual")
         print("  /kqc color - elige el color y la opacidad de la flecha; /kqc color normal los deja como al principio")
         print("  /kqc marcar - marca también cada paso en Zygor, TomTom o el mapa")
@@ -1085,6 +1087,8 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         ns.Clean.Toggle()
     elseif msg:lower() == "flotante" then
         ns.Float.Command()
+    elseif msg:lower() == "opciones" then
+        ns.Options.Toggle()
     elseif msg:lower() == "comparar" then
         ns.Compare.Toggle()
     elseif msg:lower() == "viajes" then
@@ -1112,6 +1116,7 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         ns.Float.ResetPosition()
         ns.Arrow.ResetPosition()
         ns.Compare.ResetPosition()
+        ns.Options.ResetPosition()
         if win then PlaceWindow() end
     elseif msg:lower():match("^escala") then
         local value = tonumber(msg:match("%d+"))

@@ -701,6 +701,90 @@ local function Sort(dungeon)
     return result
 end
 
+-- Misiones previas: las que no son de la mazmorra, pero hacen falta para coger una que sí lo es. «Pilones
+-- extraños» (92914, Shen'dralas), por ejemplo, empieza la cadena de una de Maraudon.
+-- Devuelve misión -> { id = la de la mazmorra a la que antes se llega, steps = a cuántas está, count = a cuántas lleva }
+function ns.LeadsTo(id)
+    local dungeon = ns.Dungeon(id)
+    if not dungeon then return {} end
+    local result = Sort(dungeon)
+    if result.leads then return result.leads end
+    local leads, belongs, targets = {}, {}, {}
+    local function Target(entry)
+        if belongs[entry.id] then return end
+        belongs[entry.id] = true
+        local state = ns.State(entry.id)
+        if entry.mine and state ~= "done" and state ~= "never" then targets[#targets + 1] = entry.id end
+    end
+    for _, entry in ipairs(dungeon.own) do Target(entry) end
+    for _, item in ipairs(result.accept) do Target(item.entry) end
+    for _, item in ipairs(result.carried) do
+        if not item.title then Target(item.entry) end
+    end
+    for _, target in ipairs(targets) do
+        local seen, level, steps = { [target] = true }, { target }, 0
+        while #level > 0 do -- de la mazmorra hacia atrás, paso a paso
+            local before = {}
+            steps = steps + 1
+            for _, quest in ipairs(level) do
+                -- si ya la llevas, lo anterior está superado
+                for _, need in ipairs(InLog(ns.State(quest)) and {} or ns.Needs(quest)) do
+                    if not seen[need.id] then
+                        seen[need.id] = true
+                        if not belongs[need.id] then -- si es de la mazmorra, ya es ella misma un destino
+                            before[#before + 1] = need.id
+                            local lead = leads[need.id] or { count = 0 }
+                            leads[need.id] = lead
+                            lead.count = lead.count + 1
+                            if not lead.steps or steps < lead.steps then lead.id, lead.steps = target, steps end
+                        end
+                    end
+                end
+            end
+            level = before
+        end
+    end
+    result.leads = leads
+    return leads
+end
+
+-- Para qué sirve una misión de la ruta y en qué cadena está:
+--   kind   "lead" (previa de una de la mazmorra), "follow" (continuación), "inside" o "outside" (de la mazmorra, hecha dentro o fuera)
+--   target la de la mazmorra a la que lleva, o ella misma · steps: la cadena entera hasta target (ns.Path)
+--   at     su puesto en la cadena, o nil · from: la que la abre · next: las de la mazmorra que abre target
+--   level  el nivel que pide la cadena
+function ns.Chain(quest, id)
+    local dungeon = ns.Dungeon(id)
+    if not dungeon then return nil end
+    local result, lead = Sort(dungeon), ns.LeadsTo(id)[quest]
+    if not result.opens then
+        result.opens, result.chains = {}, {}
+        for _, entry in ipairs(dungeon.own) do
+            local state = ns.State(entry.id)
+            if entry.mine and state ~= "done" and state ~= "never" and not InLog(state) then
+                for _, need in ipairs(ns.Needs(entry.id)) do
+                    result.opens[need.id] = result.opens[need.id] or {}
+                    table.insert(result.opens[need.id], entry.id)
+                end
+            end
+        end
+    end
+    if result.chains[quest] then return result.chains[quest] end
+    local target = lead and lead.id or quest
+    local chain = { target = target, steps = ns.Path(target), next = result.opens[target] or {}, level = 0 }
+    for i, step in ipairs(chain.steps) do
+        if step.id == quest then
+            chain.at = i
+            chain.from = i > 1 and chain.steps[i - 1].id or nil
+        end
+        chain.level = math.max(chain.level, ctx.Q.Get(step.id, "requiredLevel") or 0)
+    end
+    chain.kind = lead and "lead" or ns.IsFollowUp(quest, id) and "follow"
+        or Work(quest, id) == "inside" and "inside" or "outside"
+    result.chains[quest] = chain
+    return chain
+end
+
 -- Las que no todos los personajes pueden hacer (profesión, hechizo) o solo salen en una festividad:
 -- sin cogerlas, no impiden dar la mazmorra por completada
 local function Optional(id)

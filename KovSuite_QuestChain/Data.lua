@@ -11,6 +11,7 @@ local DEFAULTS = {
     arrow = true, -- flecha hacia el paso actual de la lista flotante; su sitio va en arrowPos, y su aspecto, en arrowColor y arrowAlpha
     floatMark = false, -- si además se marca cada paso en Zygor, TomTom o el mapa
     float = false, -- lista flotante; su mazmorra, su sitio y su alto van en floatDungeon, floatPos y floatHeight
+    floatView = "classic", -- cómo se ve: "classic", "path" o "goal" (Options.lua)
 }
 local Module = KovSuite:RegisterModule("QuestChain", DEFAULTS)
 ns.Module = Module
