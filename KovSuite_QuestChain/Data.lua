@@ -710,9 +710,9 @@ function ns.Starters(id) return Sources(Q.Get(id, "startedBy")) end
 function ns.Finishers(id) return Sources(Q.Get(id, "finishedBy")) end
 
 -- Dónde se hace una misión: una entrada por objetivo
--- { name, kind, mob, item, index, extra, within, spots = { { map, zone, area, x, y, name, place } } }; place es su número en la lista.
+-- { name, kind, mob, item, index, extra, areas, spots = { { map, zone, area, x, y, name, place } } }; place es su número en la lista.
 -- kind: "kill", "talk", "object", "item" o "event"; mob: el único enemigo que suelta el objeto;
--- within: también consta en un sitio sin coordenadas, como el interior de una mazmorra.
+-- areas: todas las zonas donde se cumple, también las que no tienen coordenadas, como el interior de una mazmorra.
 -- Solo puntos con coordenadas. Los datos no cambian, así que se calcula una vez por misión.
 local MAX_DROPS, MAX_SPOTS = 60, 1500 -- hay objetos que suelta medio mundo
 local workPlaces = {}
@@ -725,15 +725,13 @@ function ns.WorkPlaces(id)
         if type(spawns) ~= "table" then return end
         for area, points in pairs(spawns) do
             local map = MapOfArea(area)
-            if not map then list[#list].within = true end
-            if map and type(points) == "table" then
+            list[#list].areas[area] = true
+            if map and type(points) == "table" and #spots < MAX_SPOTS then
                 local zone = AreaName(area)
                 for _, point in pairs(points) do
-                    if #spots >= MAX_SPOTS then return end
+                    if #spots >= MAX_SPOTS then break end
                     if type(point) == "table" and point[1] and point[1] >= 0 then
                         spots[#spots + 1] = { map = map, zone = zone, area = area, x = point[1], y = point[2], name = name, place = #list }
-                    else
-                        list[#list].within = true
                     end
                 end
             end
@@ -743,13 +741,16 @@ function ns.WorkPlaces(id)
         local n = 0
         for _, source in pairs(ids or {}) do
             n = n + 1
-            if n > MAX_DROPS then return end
-            AddSpawns(spots, db.Get(source, "spawns"), db.Get(source, "name"))
+            local spawns, areas = db.Get(source, "spawns") or {}, list[#list].areas
+            if n <= MAX_DROPS then AddSpawns(spots, spawns, db.Get(source, "name")) end
+            -- aunque no quepan más puntos, hay que saber si también se consigue dentro de una mazmorra
+            for area in pairs(spawns) do areas[area] = true end
+            if not next(spawns) then areas[db.Get(source, "zoneID") or 0] = true end
         end
     end
     local function Objective(name, info)
         local entry = info or {}
-        entry.name, entry.spots, entry.number = name, {}, #list + 1
+        entry.name, entry.spots, entry.number, entry.areas = name, {}, #list + 1, {} -- areas: todas las zonas donde se cumple
         list[#list + 1] = entry
         return entry.spots
     end

@@ -91,7 +91,6 @@ local function CountText(count)
         return READY .. ("|cff6fe06fTodas las misiones completadas (%d)|r"):format(p.done)
     end
     if p.none then return "|cffaaaaaaNo constan misiones para tu personaje|r" end
-    if count.noEntry then return "|cffa9f08aNo hace falta entrar|r · " .. LeftText(p) end
     if count.tooLow then
         return "|cffffcf8a" .. count.tooLow .. "|r · " .. (count.total > 0 and ("llevas %d de %d"):format(count.have, count.total) or LeftText(p))
     end
@@ -234,8 +233,8 @@ local function CreatePicker(parent)
         local start = debugprofilestop()
         repeat
             local id = table.remove(queue, 1)
-            local have, total, progress, low, noEntry = ns.DungeonCounts(id)
-            counts[id] = { have = have, total = total, progress = progress, low = low, noEntry = noEntry, tooLow = select(2, ns.TooLow(id)) }
+            local have, total, progress, low = ns.DungeonCounts(id)
+            counts[id] = { have = have, total = total, progress = progress, low = low, tooLow = select(2, ns.TooLow(id)) }
             for _, card in ipairs(cards) do
                 if card.id == id and card:IsShown() then card:SetCount(counts[id]) end
             end
@@ -681,8 +680,6 @@ local function RenderPage(id)
         head.Verdict:SetText(READY .. "|cff6fe06fHas completado todas las misiones|r")
     elseif progress.none then
         head.Verdict:SetText("|cffccccccNo constan misiones para tu personaje|r")
-    elseif plan.noEntry then
-        head.Verdict:SetText("|cffa9f08aNo hace falta entrar: lo que te queda ahora se puede hacer fuera|r")
     elseif tooLow then
         head.Verdict:SetText("|cffffcf5a" .. tooLow .. "|r")
     elseif plan.pending > 0 then

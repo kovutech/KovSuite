@@ -7,4 +7,5 @@
 ## Category: KovSuite
 
 AuctionGSI.lua
+Types.lua
 Buy.lua

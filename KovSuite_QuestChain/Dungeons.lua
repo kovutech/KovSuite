@@ -423,6 +423,25 @@ end
 -- La da y la recoge el mismo y tiene texto de objetivos, que no constan: no se sabe si es solo hablar
 function ns.TalkUnclear(id) return HasText(id) and SameGiver(id) end
 
+-- ¿Se entrega fuera y abre otra que solo se hace dentro? Hacerla dentro obligaría a salir a entregarla y volver a
+-- entrar: «Gnogaine» (2926, Gnomeregan), «La carne no miente» (5212, Stratholme) y «La recuperación del collar»
+-- (2283, Uldaman).
+local function OpensInside(id, dungeon)
+    if EndsInside(id, dungeon) then return false end
+    for _, entry in ipairs(dungeons[dungeon].own) do
+        local opens = false
+        for _, field in ipairs({ "preQuestSingle", "preQuestGroup" }) do
+            for _, pre in pairs(ctx.Q.Get(entry.id, field) or {}) do opens = opens or math.abs(pre) == id end
+        end
+        if opens and not entry.repeatable then
+            local needs = EndsInside(entry.id, dungeon)
+            EachObjective(entry.id, function(ids, _, outside) needs = needs or (ids[dungeon] and not outside) end)
+            if needs then return true end
+        end
+    end
+    return false
+end
+
 -- Dónde se hace una misión: "inside", "outside" u "other" (otra mazmorra, con su ID).
 -- El tercer valor avisa: "unknown" si se supone porque no consta el sitio, "both" si también se puede fuera.
 local workCache = {}
@@ -453,7 +472,8 @@ local function Work(id, dungeon)
         if EndsInside(id, dungeon) then
             here = true
         elseif own and both then
-            here, guess = true, "both"
+            -- lo que vale en los dos sitios se hace dentro, salvo que así haya que entrar dos veces
+            if not OpensInside(id, dungeon) then here, guess = true, "both" end
         elseif own and unknown then
             here, guess = true, "unknown" -- es de la mazmorra y no consta dónde: mejor llevarla
         end
@@ -477,11 +497,19 @@ end
 ns.WorkIn = Work
 function ns.InsideArea(area) return area and inside[area] or nil end -- mazmorra a la que pertenece un área interior
 
--- ¿Hay que entrar para dar por hecho este paso? Si también se puede fuera, no.
+-- ¿Se cumple dentro de esa mazmorra este objetivo (un elemento de ns.WorkPlaces)?
+function ns.PlaceInside(place, dungeon)
+    for area in pairs(place.areas) do
+        if inside[area] == dungeon then return true end
+    end
+    return false
+end
+
+-- ¿Hay que entrar para dar por hecho este paso? Lo que se puede hacer dentro se hace dentro, aunque también
+-- valga fuera; la excepción es OpensInside.
 local function NeedsEntry(id, state, dungeon)
     if state == "ready" then return EndsInside(id, dungeon) end
-    local work, _, guess = Work(id, dungeon)
-    return (work == "inside" and guess ~= "both") or (state ~= "active" and StartsInside(id, dungeon))
+    return Work(id, dungeon) == "inside" or (state ~= "active" and StartsInside(id, dungeon))
 end
 
 -- Devuelve la fase, los pasos pendientes de antes y, si depende de otra de dentro, cuál:
@@ -638,7 +666,7 @@ local function Sort(dungeon)
             end
         end
     end
-    -- si una de estas abre otra y se puede completar fuera, su sitio es "antes"
+    -- si una de estas solo hay que llevarla para poder coger otra, su sitio es "antes"
     for i = #result.accept, 1, -1 do
         if used[result.accept[i].entry.id] then table.remove(result.accept, i) end
     end
@@ -893,28 +921,12 @@ function ns.TooLow(id)
     if from then return ("Espera antes de entrar: sus misiones piden nivel %d"):format(from), ("Misiones desde nivel %d"):format(from) end
 end
 
--- ¿Se puede terminar fuera todo lo que ahora queda por hacer dentro? Entonces no hace falta entrar: ya llevas
--- las misiones, todas valen igual fuera y no hay ninguna que coger dentro. result: lo de Sort o Prepare
-local function NoEntry(result, id)
-    local some = false
-    for _, item in ipairs(result.accept) do
-        if item.entry.mine and not item.low then
-            if item.state ~= "active" or ns.Either(item.entry.id, id) ~= "all" then return false end
-            some = true
-        end
-    end
-    for _, item in ipairs(result.inside) do
-        if item.entry.mine and not item.low and not ns.HardBlocked(item.entry.id) then return false end
-    end
-    return some and ns.CurrentDungeon() ~= id
-end
-
 -- Para las tarjetas: cuántas llevas ya, cuántas hay que llevar aceptadas, lo completado y cuántas piden más nivel
 function ns.DungeonCounts(id)
     local dungeon = ns.Dungeon(id)
     if not dungeon then return 0, 0, ns.DungeonProgress(id), 0 end
     local result = Sort(dungeon)
-    return result.have, result.total, ns.DungeonProgress(id), result.low, NoEntry(result, id)
+    return result.have, result.total, ns.DungeonProgress(id), result.low
 end
 
 -- Qué hay que hacer: "collect" (con el objeto), "kill", "object", "talk" o "event"
@@ -1027,7 +1039,7 @@ end
 -- outside: misiones de la mazmorra que se hacen enteras fuera; llevan outside y, si no se puede seguir, obstacle
 -- groups: por dónde empezar, por zona { name, items = { { id, state, source, unsure, leads } } }
 -- low, lowLevel: cuántas piden más nivel y el menor que piden; no cuentan en total ni en pending, porque no impiden entrar
--- noEntry: todo lo que queda ahora se puede hacer fuera · pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
+-- pending: cuántas faltan por aceptar · steps: cuántas hay que completar fuera antes
 function ns.Prepare(id)
     local plan = { accept = {}, carried = {}, before = {}, inside = {}, outside = {}, unsure = {}, groups = {}, pending = 0, steps = 0, have = 0, total = 0, low = 0 }
     local dungeon = ns.Dungeon(id)
@@ -1097,7 +1109,6 @@ function ns.Prepare(id)
             end
         end
     end
-    plan.noEntry = NoEntry(plan, id)
     -- las de fuera también se enseñan con lo pendiente, pero no cuentan para poder entrar
     for _, item in ipairs(plan.outside) do
         item.outside, item.obstacle = true, Obstacle(item)

@@ -168,6 +168,11 @@ local function MarkEither(step)
     local all = count == #step.tasks
     step.either = all and "Dentro o fuera" or "Parte, dentro o fuera"
     if step.tasks[1].section ~= "inside" and step.tasks[1].section ~= "again" then
+        local quest = step.tasks[1].quest
+        if step.tasks[1].section == "before" and ns.WorkIn(quest, data.id) == "outside" then
+            step.eitherText = "Hazla antes de entrar: abre otra de dentro, y así no tienes que entrar dos veces."
+            return
+        end
         step.eitherText = (all and "También se puede hacer dentro de " or "Una parte también se puede hacer dentro de ") .. data.name .. "."
         return
     end
@@ -754,9 +759,7 @@ local function UpdateQuests(id)
     local all = plan.total > 0 and plan.have == plan.total
     local tooLow = not ns.DungeonProgress(id).complete and ns.TooLow(id)
     local text
-    if plan.noEntry then
-        text = "|cff6fe06fNo hace falta entrar: se puede hacer fuera|r"
-    elseif tooLow then
+    if tooLow then
         text = "|cffffcf5a" .. tooLow .. "|r"
     elseif all and plan.low > 0 then -- las que piden más nivel salen al pie (LevelNote)
         text = "|cff6fe06fPuedes entrar: llevas las que puedes coger ahora|r"
@@ -879,8 +882,8 @@ local function Create()
     options:SetScript("OnClick", function() ns.Options.Toggle() end)
     options:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Opciones de la lista")
-        GameTooltip:AddLine("Elige cómo se ve: completa, con el camino de cada misión o agrupada.", 1, 1, 1, true)
+        GameTooltip:SetText("Opciones de navegación")
+        GameTooltip:AddLine("Elige cómo se ve la lista: completa, con el camino de cada misión o agrupada.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     options:SetScript("OnLeave", function() GameTooltip:Hide() end)

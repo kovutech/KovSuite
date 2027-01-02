@@ -7,7 +7,7 @@
 --   /kqc mazmorra <nombre>   abre una mazmorra o banda
 --   /kqc limpiar    abandona las misiones que no son de mazmorra ni llevan a una
 --   /kqc flotante   abre o cierra la lista flotante con la ruta de una mazmorra
---   /kqc opciones   elige cómo se ve la lista flotante
+--   /kqc opciones   opciones de navegación: cómo se ve la lista flotante
 --   /kqc flecha     muestra u oculta la flecha de la lista flotante
 --   /kqc color      elige el color y la opacidad de la flecha (/kqc color normal los deja como al principio)
 --   /kqc marcar     marca también cada paso en Zygor, TomTom o el mapa
@@ -147,6 +147,7 @@ local GUESS_TEXT = {
 }
 
 local EITHER_TEXT = {
+    first = "Hazla fuera antes de entrar: abre otra de dentro, y así no tienes que entrar dos veces.",
     all = "Puedes ir haciéndola fuera, pero dentro de la mazmorra también se consigue.",
     some = "Puedes ir adelantando una parte fuera, pero dentro de la mazmorra también se consigue.",
 }
@@ -167,6 +168,7 @@ local function QuestTooltip(owner, id, guess, done)
         for _, text in ipairs(ns.Objectives(id)) do GameTooltip:AddLine(text, 0.8, 0.8, 0.8, true) end
     end
     local either = mode == "dungeon" and not done and ns.Dungeon(currentDungeon) and ns.Either(id, currentDungeon)
+    if either and ns.WorkIn(id, currentDungeon) == "outside" then either = "first" end
     if either then GameTooltip:AddLine(EITHER_TEXT[either], 0.45, 0.80, 1, true)
     elseif guess and guess ~= "both" then GameTooltip:AddLine(GUESS_TEXT[guess], 0.8, 0.8, 0.8, true) end
     GameTooltip:AddLine("Clic para ver su ficha", 0.6, 0.6, 0.6)
@@ -326,8 +328,6 @@ local function RenderPreparation()
         verdict = ("|cff33ff33Has completado todas las misiones (%d).|r"):format(progress.done)
     elseif progress.none then
         verdict = Muted("No constan misiones para tu personaje.")
-    elseif plan.noEntry then
-        verdict = "|cff33ff33No hace falta entrar: lo que te queda ahora se puede hacer fuera.|r"
     elseif tooLow then
         verdict = "|cffff9933" .. tooLow .. ".|r"
     elseif plan.low > 0 and plan.pending == 0 then
@@ -481,9 +481,10 @@ local function PlaceText(id)
     if not place then return nil end
     local name = ns.Dungeon(currentDungeon).name
     local either = place.phase and ns.Either(id, currentDungeon)
+    if either and place.work == "outside" then return "|cff66ccff" .. EITHER_TEXT.first .. "|r" end
     if either == "all" and place.phase ~= "inside" and place.phase ~= "unsure" then
         return "|cff66ccffSe puede hacer dentro o fuera de " .. name .. ".|r"
-            .. (place.phase == "accept" and " Si quieres, ve haciéndola fuera; si no, llévala aceptada, que dentro también se consigue." or "")
+            .. (place.phase == "accept" and " Llévala aceptada y hazla dentro; si quieres, puedes ir adelantándola fuera." or "")
     end
     local text = PhaseText(place, name)
     return either and text .. " |cff66ccff" .. EITHER_TEXT[either] .. "|r" or text
@@ -1063,7 +1064,7 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         print("  /kqc mazmorra <nombre> - prepara una mazmorra o banda y enseña sus misiones")
         print("  /kqc limpiar - revisa el diario y abandona las misiones que no son de mazmorra ni llevan a una")
         print("  /kqc flotante - abre o cierra la lista flotante con la ruta de una mazmorra")
-        print("  /kqc opciones - elige cómo se ve la lista flotante: completa, con el camino o agrupada")
+        print("  /kqc opciones - opciones de navegación: cómo se ve la lista flotante")
         print("  /kqc flecha - muestra u oculta la flecha que lleva al paso actual")
         print("  /kqc color - elige el color y la opacidad de la flecha; /kqc color normal los deja como al principio")
         print("  /kqc marcar - marca también cada paso en Zygor, TomTom o el mapa")

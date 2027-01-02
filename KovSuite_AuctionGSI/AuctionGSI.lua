@@ -23,11 +23,13 @@ local DEFAULTS = {
     -- "Mejor arma" / "Mejor armadura": niveles por debajo del tuyo que se incluyen
     levelRange = 5,
     maxGold = 0, -- oro máximo para esos dos botones; 0 = sin límite
+    -- characters[GUID].off: tipos de equipo que no buscan esos dos botones (Types.lua)
     -- última ordenación propia elegida (se recupera al abrir la AH y en cada búsqueda)
     sortActive = false, sortKind = "gsi", sortDesc = true,
     minimap = true, minimapAngle = 300, -- botón del minimapa y su sitio
 }
 local Module = KovSuite:RegisterModule("AuctionGSI", DEFAULTS)
+ns.Module = Module
 local function DB() return Module.db or DEFAULTS end
 local MAX_LEVEL_RANGE = 20
 local function LevelRange()
@@ -417,17 +419,20 @@ function ns.RefreshCells() RefreshCells() end
 -- La casa de subastas no filtra por precio: se quitan de la lista los que se pasan. Esas
 -- búsquedas llegan de más barato a más caro, así que al ver uno caro ya no se piden más.
 local priceLimit, limitReached = nil, false
+-- Tipos de equipo quitados en esa búsqueda (ns.TypeFilters). El servidor ya los filtra; esto lo asegura.
+local typeLimit
 
 local function ApplyLimit()
     local res = browse and browse.browseResults
-    if not (priceLimit and res) then return end
+    if not ((priceLimit or typeLimit) and res) then return end
     local kept = 0
     for i = 1, #res do
         local r = res[i]
         local price = r.minPrice or 0
-        if price > priceLimit then limitReached = true end
+        if priceLimit and price > priceLimit then limitReached = true end
         res[i] = nil
-        if price > 0 and price <= priceLimit then
+        if (not priceLimit or (price > 0 and price <= priceLimit))
+            and (not typeLimit or ns.TypeAllowed(typeLimit, r.itemKey and r.itemKey.itemID)) then
             kept = kept + 1
             res[kept] = r
         end
@@ -543,6 +548,8 @@ local function CreateProgress()
         Body(("Buscan solo lo que puedes llevar, de tu nivel hasta %d niveles menos (/kag rango <n> para cambiarlo), y comparan solos: lo mejor queda arriba. Armadura incluye anillos, collares, capas y escudos."):format(LevelRange()))
         Head("Oro máximo")
         Body("Con Arma y Armadura, deja solo los objetos que cuestan eso o menos. Una unidad es un oro; vacío o 0, sin límite.")
+        Head("Elegir tipos")
+        Body("Qué tipos de arma y de armadura buscan esos dos botones. En armaduras, el material y la parte del cuerpo se combinan: Placas y Cabeza buscan solo yelmos de placas. Se guarda para cada personaje.")
         Head("Comprar")
         Body("Haz clic en la fila de un objeto, sobre su GSI o su Ratio. Se consulta su subasta más barata en ese momento, y el botón dice lo que vas a pagar.")
         Head("Columna GSI")
@@ -604,21 +611,21 @@ local function CreateProgress()
 
     -- Buscar lo mejor que puedes llevar: de tu nivel hasta LevelRange() por debajo
     local best = CreateFrame("Frame", nil, p)
-    best:SetPoint("TOPLEFT", 10, -164)
-    best:SetSize(INNER, 122)
+    best:SetPoint("TOPLEFT", 10, -160)
+    best:SetSize(INNER, 135)
     S.Block(best, "BACKGROUND", C.parchment[1], C.parchment[2], C.parchment[3]):SetAllPoints()
     local title = S.Text(best, "GameFontNormal", INNER - 16, C.ink)
-    title:SetPoint("TOPLEFT", 8, -8)
+    title:SetPoint("TOPLEFT", 8, -6)
     title:SetText("Buscar lo mejor")
     p.BestLabel = S.Text(best, "GameFontNormalSmall", INNER - 16, C.inkSoft, 1)
-    p.BestLabel:SetPoint("TOPLEFT", 8, -26)
+    p.BestLabel:SetPoint("TOPLEFT", 8, -23)
 
     local label = S.Text(best, "GameFontNormal", nil, C.ink)
-    label:SetPoint("TOPLEFT", 8, -53)
+    label:SetPoint("TOPLEFT", 8, -46)
     label:SetText("Oro máximo")
     local box = CreateFrame("EditBox", "KovSuiteAGMaxGold", best)
     box:SetSize(100, 26)
-    box:SetPoint("TOPRIGHT", -8, -46)
+    box:SetPoint("TOPRIGHT", -8, -40)
     S.Block(box, "BACKGROUND", C.brown[1], C.brown[2], C.brown[3]):SetAllPoints()
     local paper = S.Block(box, "BORDER", 1, 0.97, 0.89)
     paper:SetPoint("TOPLEFT", 1, -1)
@@ -649,6 +656,27 @@ local function CreateProgress()
         "Vacío o 0: sin límite.")
     ShowEmpty()
 
+    -- Tipos de equipo que buscan los dos botones: cuántos hay marcados y la lista para elegirlos
+    local weapons = S.Text(best, "GameFontNormalSmall", 112, C.ink, 1)
+    weapons:SetPoint("TOPLEFT", 8, -71)
+    local armors = S.Text(best, "GameFontNormalSmall", 112, C.ink, 1)
+    armors:SetPoint("TOPLEFT", 8, -84)
+    local function UpdateTypes()
+        weapons:SetText(ns.TypeSummary("weapon"))
+        armors:SetText(ns.TypeSummary("armor"))
+        local gray = { 0.42, 0.39, 0.35 }
+        p.WeaponButton:SetLook("Arma", ns.AnyType("weapon") and C.blue or gray, INK_LIGHT)
+        p.ArmorButton:SetLook("Armadura", ns.AnyType("armor") and C.brown or gray, INK_LIGHT)
+    end
+    local picker = ns.CreateTypePicker(p, INNER, UpdateTypes)
+    picker:HookScript("OnShow", function() box:ClearFocus() p.Title:SetText("Tipos de equipo") end)
+    picker:HookScript("OnHide", function() p.Title:SetText("KovSuite Subastas") end)
+    local choose = S.FlatButton(best, 100, 26)
+    choose:SetPoint("TOPRIGHT", -8, -71)
+    choose:SetLook("Elegir tipos", C.brown, INK_LIGHT)
+    choose:SetScript("OnClick", function() picker:Show() end)
+    Tip(choose, "Elegir tipos", "Qué tipos de arma y de armadura buscan los dos botones de abajo. Se guarda para cada personaje.")
+
     local function BestButton(name, text, kind, color, what)
         local b = S.FlatButton(best, (INNER - 22) / 2, 28)
         _G[name] = b
@@ -656,19 +684,22 @@ local function CreateProgress()
         b:SetScript("OnClick", function() box:ClearFocus() SearchBest(kind) end)
         Tip(b, text, function()
             return ("Busca %s que puedes llevar, de nivel requerido entre tu nivel y %d menos."):format(what, LevelRange())
+        end, function()
+            return ns.AnyType(kind) and "Solo los tipos marcados en «Elegir tipos»." or "No hay ningún tipo marcado: pulsa «Elegir tipos»."
         end, "Después compara todos los resultados y los ordena por GSI, el mejor arriba.",
             "/kag rango <n> cambia cuántos niveles por debajo se incluyen.")
         return b
     end
     p.WeaponButton = BestButton("KovSuiteAGBestWeaponButton", "Arma", "weapon", C.blue, "armas")
-    p.WeaponButton:SetPoint("BOTTOMLEFT", 8, 8)
+    p.WeaponButton:SetPoint("BOTTOMLEFT", 8, 6)
     p.ArmorButton = BestButton("KovSuiteAGBestArmorButton", "Armadura", "armor", C.brown,
         "armaduras (también anillos, collares, capas…)")
-    p.ArmorButton:SetPoint("BOTTOMRIGHT", -8, 8)
+    p.ArmorButton:SetPoint("BOTTOMRIGHT", -8, 6)
+    UpdateTypes()
 
     -- Comprar el objeto elegido: ocupa el resto del panel
     local buy = ns.CreateBuyCard(p, INNER)
-    buy:SetPoint("TOPLEFT", 10, -294)
+    buy:SetPoint("TOPLEFT", 10, -299)
     buy:SetPoint("BOTTOM", 0, 10)
 
     -- Solo en la pestaña Comprar
@@ -777,7 +808,7 @@ local autoCompare = false
 local function StopCompare()
     comparing = false
     autoCompare = false
-    priceLimit, limitReached = nil, false
+    priceLimit, limitReached, typeLimit = nil, false, nil
     ns.ClearSelection()
     wipe(queue); wipe(queued); wipe(attempts)
     worker:Hide()
@@ -816,8 +847,8 @@ SearchBest = function(kind)
                          "EpicQuality", "LegendaryQuality", "ArtifactQuality" }) do
         if F[k] then filters[#filters + 1] = F[k] end
     end
-    local IC = (Enum and Enum.ItemClass) or {}
-    local classID = (kind == "weapon") and (IC.Weapon or 2) or (IC.Armor or 4)
+    if not ns.AnyType(kind) then Print("no hay ningún tipo marcado: pulsa «Elegir tipos»") return end
+    local classFilters, types = ns.TypeFilters(kind)
     local SO = (Enum and Enum.AuctionHouseSortOrder) or {}
 
     local query = {
@@ -825,7 +856,7 @@ SearchBest = function(kind)
         minLevel = math.max(1, level - LevelRange()),
         maxLevel = level,
         filters = filters,
-        itemClassFilters = { { classID = classID } },
+        itemClassFilters = classFilters,
         sorts = { { sortOrder = SO.Price or 0, reverseSort = false } },
     }
     local ok, err = pcall(AH.SendBrowseQuery, query)
@@ -833,12 +864,12 @@ SearchBest = function(kind)
 
     -- después de enviarla: el gancho de SendBrowseQuery acaba de apagarlo todo
     autoCompare = true
-    priceLimit, limitReached = ns.MaxCopper(), false
+    priceLimit, limitReached, typeLimit = ns.MaxCopper(), false, types
     sortActive, sortKind, sortDesc = true, "gsi", true
     SaveSort()
     UpdateArrow()
-    Print(("Buscando %s de nivel %d a %d que puedes llevar%s…"):format(
-        kind == "weapon" and "armas" or "armaduras", query.minLevel, query.maxLevel,
+    Print(("Buscando %s%s de nivel %d a %d que puedes llevar%s…"):format(
+        kind == "weapon" and "armas" or "armaduras", types and " de los tipos marcados" or "", query.minLevel, query.maxLevel,
         priceLimit and (", hasta %d de oro"):format(priceLimit / 10000) or ""))
 end
 

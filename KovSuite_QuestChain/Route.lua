@@ -109,28 +109,33 @@ local function SourceSpots(sources, dungeon)
     return spots, who, #spots == 0 and within, #spots == 0 and not within and elsewhere
 end
 
--- Los objetivos de una misión, uno por paso: { place, spots, inside, live, either }; either: vale igual dentro que fuera.
+-- Los objetivos de una misión, uno por paso: { place, spots, inside, live, either }; either: también vale fuera, pero
+-- lo que se puede hacer dentro va solo dentro. Las que conviene hacer antes porque abren otra de dentro van fuera,
+-- salvo que ya estés dentro con la misión cogida.
 -- Los sitios extra de los datos solo se usan si el objetivo no tiene otros.
 local function WorkTasks(id, state, dungeon)
     local places = state == "active" and ns.PlacesLeft(id) or ns.WorkPlaces(id)
     local where, either = ns.WorkIn(id, dungeon), ns.Either(id, dungeon)
+    if either and where == "outside" and state == "active" and ns.CurrentDungeon() == dungeon then where = "inside" end
     local list, byObjective, base = {}, {}, false
     for _, place in ipairs(places) do base = base or not place.extra end
     for _, place in ipairs(places) do
         if not place.outer then
             place.outer = {}
             for _, spot in ipairs(place.spots) do
-                if ns.InsideArea(spot.area) then place.within = true else table.insert(place.outer, spot) end
+                if not ns.InsideArea(spot.area) then table.insert(place.outer, spot) end
             end
         end
         local live = state == "active" and place.live or nil
-        local known = live and byObjective[live]
+        local known, here = live and byObjective[live], ns.PlaceInside(place, dungeon)
         if known then
-            if #known.spots == 0 and not known.inside then known.spots = place.outer end
+            if here and where == "inside" and not known.inside then
+                known.inside, known.spots, known.either = true, {}, either and true or nil
+            elseif #known.spots == 0 and not known.inside then known.spots = place.outer end
         elseif live or not (place.extra and base) then
             local task = { place = place, live = live, spots = place.outer,
-                           inside = where == "inside" and (place.within or #place.outer == 0) }
-            task.either = either == "all" or either == "some" and place.within and #place.outer > 0 or nil
+                           inside = where == "inside" and (here or #place.outer == 0) }
+            task.either = either == "all" or either == "some" and here and #place.outer > 0 or nil
             if task.inside then task.spots = {} end
             list[#list + 1] = task
             if live then byObjective[live] = task end
@@ -227,20 +232,6 @@ function Route.Build(id)
         end
         local spots, who, inside = SourceSpots(ns.Finishers(quest), id)
         Add({ key = quest .. ":turnin", quest = quest, kind = "turnin", who = who, spots = spots, inside = inside, after = last })
-    end
-
-    -- Si todo lo de dentro se puede hacer también fuera, se hace fuera: no hay que entrar solo por eso
-    if not data.within then
-        local free = true
-        for _, task in ipairs(all) do
-            if task.inside and not (task.either and task.place and #task.place.outer > 0) then free = false break end
-        end
-        for _, task in ipairs(all) do
-            if free and task.inside then
-                task.inside, task.spots, task.elite = false, task.place.outer, ns.IsElite(task.quest)
-                task.points = Thin(task.spots)
-            end
-        end
     end
 
     -- Lo que se entrega o se coge con un objeto de las bolsas se hace donde estés: dentro, si ya
