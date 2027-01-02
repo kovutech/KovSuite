@@ -54,6 +54,7 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(self, event, name)
     if name ~= ADDON_NAME then return end
+    K.isNew = KovSuiteDB == nil -- recién instalado
     KovSuiteDB = KovSuiteDB or {}
     KovSuiteDB.modules = KovSuiteDB.modules or {}
     K.db = KovSuiteDB
@@ -74,6 +75,12 @@ SlashCmdList.KOVSUITE = function(msg)
             local state = (module.db and module.db.enabled == false) and "|cffff3333desactivado|r" or "|cff33ff33activo|r"
             print("  - " .. name .. ": " .. state)
         end
+        print("  /kov novedades - cambios de esta versión")
+        print("  /kov addons - addons que faltan y qué queda desactivado")
         K:PrintMissing()
+    elseif msg == "novedades" then
+        K:ShowNews()
+    elseif msg == "addons" then
+        K:ShowMissing()
     end
 end

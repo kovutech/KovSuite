@@ -1,7 +1,8 @@
 -- KovSuite - Aviso de addons externos que faltan
 -- Si falta un addon de sus Dependencies, el juego no carga el módulo y no dice nada.
--- Al entrar se avisa en el chat y, la primera vez, con una ventana. Un módulo que se haya
--- desactivado a propósito no avisa.
+-- Se comprueba cada vez que se entra o se recarga la interfaz, y se avisa con una ventana y en el chat, salvo que
+-- se marque «No mostrar más» (KovSuiteDB.missingHide). Un módulo que se haya desactivado a propósito no avisa.
+-- /kov addons la abre.
 
 local K = KovSuite
 local S = K.Style
@@ -73,41 +74,143 @@ function K:PrintMissing()
     for _, entry in ipairs(FindMissing()) do self:Print(Describe(entry)) end
 end
 
-local function ShowWindow(list)
-    local f = CreateFrame("Frame", "KovSuiteMissingFrame", UIParent, "BackdropTemplate")
-    f:SetPoint("CENTER", 0, 120)
-    f:SetFrameStrata("DIALOG")
-    f:EnableMouse(true)
-    S.Wood(f)
-    local title = S.Text(f, "GameFontNormalLarge", 380)
-    title:SetPoint("TOPLEFT", 20, -18)
-    title:SetText("KovSuite: faltan addons")
-    local lines = {}
-    for i, entry in ipairs(list) do lines[i] = Describe(entry) end
-    local text = S.Text(f, "GameFontHighlight", 380)
-    text:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
-    text:SetText(table.concat(lines, "\n\n")
-        .. "\n\nEl resto de la suite funciona con normalidad. Si no los quieres, desactiva esos módulos en la lista de addons y no se te avisará más.")
-    f:SetSize(420, 18 + title:GetStringHeight() + 10 + text:GetStringHeight() + 60)
-    local ok = S.FlatButton(f, 120, 28)
+---------------------------------------------------------------------
+-- Ventana
+---------------------------------------------------------------------
+local C = S.COLORS
+local WIDTH, PAD, SIDE, HEAD_TOP, HEAD_H, FOOT_H = 440, 12, 40, 4, 92, 96
+local HEAD_ART = 7963741 -- pantalla de carga de Forever
+
+-- Qué se pierde sin cada addon. also: lo que pierden otros módulos, que siguen funcionando.
+local LOST = {
+    QuestieDB = { icon = "INV_Misc_Map_01", tools = "Misiones y mazmorras: la lista de misiones, las mazmorras, la lista flotante y la flecha.",
+        also = "Además, las placas de nombre muestran menos objetivos dentro de las mazmorras y la ventana del oro no dice dónde se entrega cada misión." },
+    GearSetImprover = { icon = "INV_Hammer_15", tools = "Mejorar equipo: la búsqueda de mejoras en la casa de subastas." },
+}
+local FIX = {
+    ["no está instalado"] = "Instálalo y vuelve a entrar en el juego.",
+    ["está desactivado"] = "Actívalo en la lista de addons, en el menú de personajes.",
+    ["está desactualizado"] = "Actualízalo a una versión para Forever.",
+}
+local win
+local cards = {}
+
+local function GetCard(i)
+    local card = cards[i]
+    if card then return card end
+    card = CreateFrame("Frame", nil, win)
+    S.Block(card, "BACKGROUND", C.parchment[1], C.parchment[2], C.parchment[3]):SetAllPoints()
+    local side = S.Block(card, "BORDER", C.iconBack[1], C.iconBack[2], C.iconBack[3])
+    side:SetPoint("TOPLEFT")
+    side:SetPoint("BOTTOMLEFT")
+    side:SetWidth(SIDE)
+    card.Icon = card:CreateTexture(nil, "ARTWORK")
+    card.Icon:SetSize(26, 26)
+    card.Icon:SetPoint("TOP", side, "TOP", 0, -8)
+    card.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    card.Icon:SetDesaturated(true) -- en gris: está desactivado
+    local room = WIDTH - 2 * PAD - SIDE - 20
+    card.Title = S.Text(card, "GameFontNormal", room, C.ink)
+    card.Title:SetPoint("TOPLEFT", SIDE + 10, -9)
+    card.Text = S.Text(card, "GameFontHighlight", room, C.inkSoft)
+    card.Text:SetPoint("TOPLEFT", card.Title, "BOTTOMLEFT", 0, -6)
+    card.Text:SetSpacing(2)
+    cards[i] = card
+    return card
+end
+
+local function Create()
+    if win then return end
+    -- sin UISpecialFrames: solo se cierra con «Aceptar»
+    win = CreateFrame("Frame", "KovSuiteMissingFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    win:Hide()
+    win:SetPoint("CENTER", 0, 60)
+    win:SetFrameStrata("FULLSCREEN_DIALOG")
+    win:SetClampedToScreen(true)
+    win:SetMovable(true)
+    win:EnableMouse(true)
+    win:RegisterForDrag("LeftButton")
+    win:SetScript("OnDragStart", win.StartMoving)
+    win:SetScript("OnDragStop", win.StopMovingOrSizing)
+    S.Wood(win)
+    local head = S.Head(win, HEAD_TOP, HEAD_H, HEAD_ART, 300)
+    win.Title = S.Text(head, "GameFontNormalHuge", WIDTH - 40)
+    win.Title:SetPoint("TOPLEFT", 14, -22)
+    win.Sub = S.Text(head, "GameFontHighlight", WIDTH - 40)
+    win.Sub:SetPoint("TOPLEFT", win.Title, "BOTTOMLEFT", 0, -6)
+    win.Sub:SetText("El resto de KovSuite funciona con normalidad")
+    win.Never = CreateFrame("CheckButton", nil, win, "UICheckButtonTemplate")
+    win.Never:SetSize(26, 26)
+    local label = S.Text(win, "GameFontHighlight")
+    label:SetPoint("BOTTOM", 14, 59)
+    label:SetText("No mostrar más")
+    win.Never:SetPoint("RIGHT", label, "LEFT", -3, 0)
+    win.Never:SetHitRectInsets(0, -label:GetStringWidth() - 6, 0, 0) -- también vale pulsar el texto
+    local ok = S.FlatButton(win, 140, 30)
     ok:SetPoint("BOTTOM", 0, 16)
-    ok:SetLook("Entendido", S.COLORS.green, { 1, 1, 1 })
-    ok:SetScript("OnClick", function() f:Hide() end)
+    ok:SetLook("Aceptar", C.green, { 1, 1, 1 })
+    ok:SetScript("OnClick", function()
+        if K.db then K.db.missingHide = win.Never:GetChecked() and true or nil end
+        win:Hide()
+    end)
+end
+
+local function ShowWindow(list)
+    Create()
+    win.Never:SetChecked(K.db and K.db.missingHide or false)
+    win.Title:SetText(#list == 1 and "Falta un addon" or ("Faltan %d addons"):format(#list))
+    local top = HEAD_TOP + HEAD_H + 8
+    for i, entry in ipairs(list) do
+        local card, lost = GetCard(i), LOST[entry.addon] or {}
+        card.Icon:SetTexture(S.ICONS .. (lost.icon or "INV_Misc_QuestionMark"))
+        card.Title:SetText(entry.addon .. " " .. entry.text)
+        card.Text:SetText("|cff8c2e1cDesactivado:|r " .. (lost.tools or table.concat(entry.modules, " y ") .. ".")
+            .. (lost.also and "\n" .. lost.also or "")
+            .. "\n|cff2e6b3bPara recuperarlo:|r " .. (FIX[entry.text] or "Actualízalo o vuelve a instalarlo."))
+        local height = 9 + card.Title:GetStringHeight() + 6 + card.Text:GetStringHeight() + 11
+        card:SetSize(WIDTH - 2 * PAD, height)
+        card:ClearAllPoints()
+        card:SetPoint("TOPLEFT", PAD, -top)
+        card:Show()
+        top = top + height + 6
+    end
+    for i = #list + 1, #cards do cards[i]:Hide() end
+    win:SetSize(WIDTH, top + FOOT_H - 6)
+    win:Show()
+end
+
+-- /kov addons
+function K:ShowMissing()
+    local list = FindMissing()
+    if #list == 0 then self:Print("no falta ningún addon de los que necesitan tus módulos.") return end
+    ShowWindow(list)
+end
+
+---------------------------------------------------------------------
+-- Al entrar y al recargar la interfaz
+---------------------------------------------------------------------
+local pending
+
+local function TryShow()
+    if not pending or InCombatLockdown() then return end -- en combate, al terminar
+    ShowWindow(pending)
+    pending = nil
 end
 
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
-ev:SetScript("OnEvent", function()
-    local list = FindMissing()
-    local seen, now, fresh = K.db and K.db.missingSeen or {}, {}, false
-    for _, entry in ipairs(list) do
-        now[entry.addon] = true
-        if not seen[entry.addon] then fresh = true end
+ev:SetScript("OnEvent", function(self, event)
+    if event ~= "PLAYER_LOGIN" then TryShow() return end
+    if K.db then
+        K.db.missingSeen = nil -- de versiones anteriores
+        if K.db.missingHide then return end
     end
-    if K.db then K.db.missingSeen = now end -- si se instala y vuelve a faltar, avisa de nuevo
+    local list = FindMissing()
     if #list == 0 then return end
+    self:RegisterEvent("PLAYER_REGEN_ENABLED")
     C_Timer.After(4, function() -- después de los mensajes de entrada
         K:PrintMissing()
-        if fresh then ShowWindow(list) end
+        pending = list
+        TryShow()
     end)
 end)

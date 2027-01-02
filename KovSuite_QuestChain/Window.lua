@@ -578,6 +578,13 @@ local function RenderDetail()
             Header("Objetivo")
             for _, text in ipairs(objectives) do AddLine(text, { indent = 8 }) end
         end
+        local howTo = ns.HowTo(id)
+        if howTo then
+            Header("Cómo se hace")
+            for i, step in ipairs(howTo) do
+                AddLine((step.done and "|cff55cc55" or "") .. i .. ". " .. step.text .. (step.done and " (hecho)|r" or ""), { indent = 8 })
+            end
+        end
         if info.next then
             Header("Después viene")
             AddLine(Icon((ns.State(info.next))) .. " " .. ns.Title(info.next), { indent = 8, questID = info.next })
@@ -1064,7 +1071,9 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         print("  /kqc mazmorra <nombre> - prepara una mazmorra o banda y enseña sus misiones")
         print("  /kqc limpiar - revisa el diario y abandona las misiones que no son de mazmorra ni llevan a una")
         print("  /kqc flotante - abre o cierra la lista flotante con la ruta de una mazmorra")
-        print("  /kqc opciones - opciones de navegación: cómo se ve la lista flotante")
+        print("  /kqc opciones - opciones de navegación: cómo se ve la lista flotante y si se comparte el progreso en grupo")
+        print("  /kqc aviso - enseña de nuevo el aviso de que ya puedes entrar en la mazmorra de la lista flotante")
+        print("  /kqc grupo - comprueba si llegan los mensajes de tu grupo")
         print("  /kqc flecha - muestra u oculta la flecha que lleva al paso actual")
         print("  /kqc color - elige el color y la opacidad de la flecha; /kqc color normal los deja como al principio")
         print("  /kqc marcar - marca también cada paso en Zygor, TomTom o el mapa")
@@ -1090,6 +1099,10 @@ SlashCmdList.KOVSUITEQUESTCHAIN = function(msg)
         ns.Float.Command()
     elseif msg:lower() == "opciones" then
         ns.Options.Toggle()
+    elseif msg:lower() == "aviso" then
+        ns.Ready.Show()
+    elseif msg:lower() == "grupo" then
+        ns.Group.Report()
     elseif msg:lower() == "comparar" then
         ns.Compare.Toggle()
     elseif msg:lower() == "viajes" then

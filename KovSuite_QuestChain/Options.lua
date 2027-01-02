@@ -1,5 +1,6 @@
 -- KovSuite - Quest Chain: opciones de navegación
--- Ventana para elegir cómo se ve la lista flotante (floatView).
+-- Ventana para elegir cómo se ve la lista flotante (floatView) si se avisa al poder entrar
+-- en la mazmorra (readyAlert) y si se comparte el progreso en grupo (group).
 -- Los cambios se notan al momento y se guardan.
 -- Se abre con el engranaje de la lista flotante o con /kqc opciones.
 
@@ -12,9 +13,9 @@ ns.Options = Options
 
 local WIDTH, PAD = 330, 12
 local VIEWS = {
+    { "goal", "Agrupada por misión", "Arriba, el paso actual. Debajo, una tarjeta por cada misión de la mazmorra, con lo que le falta." },
     { "classic", "Completa", "Cada paso con todo su texto: quién da la misión, qué piden y a cuál lleva." },
     { "path", "Camino en cada fila", "Filas más cortas. Una etiqueta dice para qué sirve la misión y unos cuadros, cuánto falta para llegar a la de la mazmorra." },
-    { "goal", "Agrupada por misión", "Arriba, el paso actual. Debajo, una tarjeta por cada misión de la mazmorra, con lo que le falta." },
 }
 local win, cards = nil, {}
 
@@ -97,6 +98,12 @@ local function Create()
     for _, view in ipairs(VIEWS) do
         top = AddCard(top, view[2], view[3], function() return Float.View() == view[1] end, function() Float.SetView(view[1]) end)
     end
+    top = AddSection(top + 8, "Avisos")
+    top = AddCard(top, "Aviso para entrar en la mazmorra", "Una ventana y un sonido cuando consigues la última misión que hay que llevar.",
+        ns.Ready.IsOn, ns.Ready.Toggle)
+    top = AddSection(top + 8, "En grupo")
+    top = AddCard(top, "Progreso del grupo", "En cada misión, un círculo por compañero dice cómo la lleva. Tu progreso también se envía a tu grupo. Hace falta que todos tengan KovSuite.",
+        ns.Group.IsOn, ns.Group.Toggle)
     win:SetSize(WIDTH, top + PAD - 5)
     win:SetScript("OnShow", Update)
 end

@@ -11,3 +11,4 @@ Style.lua
 MinimapButton.lua
 AuctionTabs.lua
 Requirements.lua
+News.lua

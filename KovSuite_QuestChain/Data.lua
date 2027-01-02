@@ -11,7 +11,9 @@ local DEFAULTS = {
     arrow = true, -- flecha hacia el paso actual de la lista flotante; su sitio va en arrowPos, y su aspecto, en arrowColor y arrowAlpha
     floatMark = false, -- si además se marca cada paso en Zygor, TomTom o el mapa
     float = false, -- lista flotante; su mazmorra, su sitio y su alto van en floatDungeon, floatPos y floatHeight
-    floatView = "classic", -- cómo se ve: "classic", "path" o "goal" (Options.lua)
+    floatView = "goal", -- cómo se ve: "goal", "classic" o "path" (Options.lua)
+    readyAlert = true, -- ventana y sonido al poder entrar en la mazmorra de la lista flotante (Ready.lua)
+    group = true, -- en grupo, compartir el progreso y enseñar el de los demás (Group.lua)
 }
 local Module = KovSuite:RegisterModule("QuestChain", DEFAULTS)
 ns.Module = Module
@@ -778,6 +780,27 @@ function ns.WorkPlaces(id)
         if type(extra[1]) == "table" then AddSpawns(Objective(text, { kind = "event", extra = true, index = extra[4] }), extra[1], text) end
     end
     return list
+end
+
+-- Un sitio que no está en los datos, con la forma de los de WorkPlaces (HowTo.lua)
+function ns.MakePlace(area, points, number)
+    local place = { kind = "guide", spots = {}, number = number, areas = { [area] = true } }
+    for _, point in ipairs(points) do
+        local map = MapOfArea(area)
+        if map then
+            place.spots[#place.spots + 1] = { map = map, zone = AreaName(area), area = area, x = point[1], y = point[2], place = number }
+        end
+    end
+    return place
+end
+
+-- Nombre de un objeto ("i"), un personaje ("n") o un objeto del mapa ("o")
+function ns.NameOf(kind, id)
+    local name
+    if kind == "i" then name = C_Item and Safe(C_Item.GetItemNameByID, id) or I.Get(id, "name")
+    elseif kind == "n" then name = N.Get(id, "name")
+    else name = O.Get(id, "name") end
+    return name and name ~= "" and name or "?"
 end
 
 -- Todos los objetivos, en el orden del diario: { text, part }, con part de 0 (sin empezar) a 1 (hecho)

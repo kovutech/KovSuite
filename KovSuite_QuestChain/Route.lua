@@ -115,6 +115,9 @@ end
 -- Los sitios extra de los datos solo se usan si el objetivo no tiene otros.
 local function WorkTasks(id, state, dungeon)
     local places = state == "active" and ns.PlacesLeft(id) or ns.WorkPlaces(id)
+    -- si antes hay que conseguir algo para poder hacer los objetivos, primero eso
+    local first = state == "active" and #places > 0 and ns.GuidePlace(id)
+    if first and #first.spots > 0 then places = { first } end
     local where, either = ns.WorkIn(id, dungeon), ns.Either(id, dungeon)
     if either and where == "outside" and state == "active" and ns.CurrentDungeon() == dungeon then where = "inside" end
     local list, byObjective, base = {}, {}, false

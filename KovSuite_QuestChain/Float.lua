@@ -10,7 +10,7 @@
 
 local _, ns = ...
 local DB, Print = ns.DB, ns.Print
-local Route, Arrow, Travel = ns.Route, ns.Arrow, ns.Travel
+local Route, Arrow, Travel, Group = ns.Route, ns.Arrow, ns.Travel, ns.Group
 
 local Float = {}
 ns.Float = Float
@@ -86,6 +86,32 @@ local function AllObjectives(id, colors)
     local parts = {}
     for i, objective in ipairs(ns.ObjectiveList(id)) do parts[i] = ColorObjective(objective, colors) end
     return #parts > 0 and table.concat(parts, "\n") or nil
+end
+
+-- Los pasos de las misiones que no se explican solas (HowTo.lua), para el paso actual
+local function HowToText(id)
+    local lines = {}
+    for i, step in ipairs(ns.HowTo(id) or {}) do
+        lines[i] = (step.done and "|cff146b1a" or "") .. i .. ". " .. step.text .. (step.done and " (hecho)|r" or "")
+    end
+    return #lines > 0 and "Cómo se hace:\n" .. table.concat(lines, "\n") or nil
+end
+
+local function AddHowTo(id)
+    local steps = ns.HowTo(id)
+    if not steps then return end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Cómo se hace", 1, 0.84, 0.42)
+    for i, step in ipairs(steps) do
+        local r, g, b = 1, 1, 1
+        if step.done then r, g, b = 0.66, 1, 0.54 end
+        GameTooltip:AddLine(i .. ". " .. step.text .. (step.done and " (hecho)" or ""), r, g, b, true)
+    end
+end
+
+-- Si los pasos tocan en este: al completar la misión o, si no tiene objetivos, al entregarla
+local function WantsHowTo(task)
+    return task.quest and (task.kind == "work" or task.kind == "turnin" and ns.HowToAtTurnIn(task.quest))
 end
 
 local function WhoTitle(who)
@@ -242,6 +268,8 @@ local function BuildSteps(list)
             step.title = "Completa " .. Quoted(quest)
         end
         MarkEither(step)
+        local how = WantsHowTo(step.tasks[1]) and HowToText(step.tasks[1].quest)
+        if how then step.detail = step.detail .. "\n" .. how end
         if step.eitherText then step.detail = step.detail .. "\n" .. step.eitherText end
         MarkLead(step)
     end
@@ -257,7 +285,7 @@ end
 
 function Float.View()
     local view = DB().floatView
-    return (view == "path" or view == "goal") and view or "classic"
+    return (view == "path" or view == "classic") and view or "goal"
 end
 
 -- Qué filas se ven. En "goal", el paso actual y una tarjeta por misión de la mazmorra, con lo primero que le toca
@@ -360,7 +388,7 @@ local function AddChain(quest)
     end
 end
 
-local function ShowTooltip(owner, step)
+local function ShowTooltip(owner, step, goal)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:SetText(step.title)
     if step.level then GameTooltip:AddLine("Misión de nivel " .. step.level, LevelColor(step.level)) end
@@ -370,6 +398,7 @@ local function ShowTooltip(owner, step)
         GameTooltip:AddLine("Para " .. Quoted(task.quest), 1, 1, 1, true)
         GameTooltip:AddLine(AllObjectives(task.quest, ON_DARK) or ns.Objectives(task.quest)[1] or "", 1, 1, 1, true)
         if step.missing then GameTooltip:AddLine("Aún no la has cogido. Sin llevarla no cuenta.", 1, 0.35, 0.25, true) end
+        AddHowTo(task.quest)
     else
         GameTooltip:AddLine(step.detail, 1, 1, 1, true)
     end
@@ -379,6 +408,7 @@ local function ShowTooltip(owner, step)
         AddChain(task.quest)
         GameTooltip:AddLine(" ")
     end
+    Group.AddTooltip(GameTooltip, goal or task.quest, data.id)
     local spot = StepSpot(step)
     if spot then
         GameTooltip:AddLine(("%s%s (%.1f, %.1f)"):format(spot.name and spot.name .. ", " or "",
@@ -440,15 +470,15 @@ local function PaintChain(frame, chain, room)
     return (count - 1) * (size + 2) + KEY
 end
 
--- Coger, hacer y entregar; las que solo son hablar no tienen nada que hacer
-local STAGE_W = 52
+-- Obtenida, realizada y entregada; las que solo son hablar no tienen nada que realizar
+local STAGE_W = 58
 
 local function PaintStages(frame, quest)
     local done, total = 0, 3
     for _, item in ipairs(progress.quests) do
         if item.id == quest then done, total = item.done, item.total break end
     end
-    local names = total == 2 and { "Coger", "Entregar" } or { "Coger", "Hacer", "Entregar" }
+    local names = total == 2 and { "Obtenida", "Entregada" } or { "Obtenida", "Realizada", "Entregada" }
     for i = 1, 3 do
         local stage = frame.stages[i]
         stage.Back:SetShown(names[i] ~= nil)
@@ -462,6 +492,42 @@ local function PaintStages(frame, quest)
         end
     end
     return #names * (STAGE_W + 2) - 2
+end
+
+-- Un círculo por compañero, con su inicial y el color de cómo lleva la misión. Devuelve lo que ocupan.
+local TOKEN, ROUND = 16, "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+
+local function PaintMates(frame, mates)
+    for i = 1, math.max(#mates, #frame.tokens) do
+        local token, mate = frame.tokens[i], mates[i]
+        if mate and not token then
+            token = CreateFrame("Frame", nil, frame)
+            token:SetSize(TOKEN, TOKEN)
+            token:SetPoint("LEFT", (i - 1) * (TOKEN + 1), 0)
+            local edge = token:CreateTexture(nil, "BORDER")
+            edge:SetTexture(ROUND)
+            edge:SetVertexColor(Style.COLORS.ink[1], Style.COLORS.ink[2], Style.COLORS.ink[3], 1)
+            edge:SetAllPoints()
+            token.Fill = token:CreateTexture(nil, "ARTWORK")
+            token.Fill:SetTexture(ROUND)
+            token.Fill:SetPoint("TOPLEFT", 1, -1)
+            token.Fill:SetPoint("BOTTOMRIGHT", -1, 1)
+            token.Letter = Text(token, "GameFontHighlightSmall", nil, Style.COLORS.ink, 1)
+            token.Letter:SetPoint("CENTER")
+            frame.tokens[i] = token
+        end
+        if mate then
+            local fill, ink = mate.look.fill, mate.look.ink
+            token.Fill:SetVertexColor(fill[1], fill[2], fill[3], 1)
+            token.Letter:SetText(mate.letter)
+            token.Letter:SetTextColor(ink[1], ink[2], ink[3])
+        end
+        if token then token:SetShown(mate ~= nil) end
+    end
+    frame:SetShown(#mates > 0)
+    if #mates == 0 then return 0 end
+    frame:SetSize(#mates * (TOKEN + 1) - 1, TOKEN)
+    return #mates * (TOKEN + 1) + 3
 end
 
 local function GetRow(i)
@@ -516,12 +582,14 @@ local function GetRow(i)
         stage.Text:SetJustifyH("CENTER")
         b.Stages.stages[k] = stage
     end
+    b.Mates = CreateFrame("Frame", nil, b)
+    b.Mates.tokens = {}
     b.Hint = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft, 1)
     b.Sub = Text(b, "GameFontHighlightSmall", nil, Style.COLORS.inkSoft)
     b:SetScript("OnClick", OnRowClick)
     b:SetScript("OnEnter", function(self)
         self.Fill:SetVertexColor(PARCHMENT_HOVER[1], PARCHMENT_HOVER[2], PARCHMENT_HOVER[3])
-        ShowTooltip(self, self.step)
+        ShowTooltip(self, self.step, self.goal)
     end)
     b:SetScript("OnLeave", function(self)
         self.Fill:SetVertexColor(self.color[1], self.color[2], self.color[3])
@@ -1101,11 +1169,16 @@ local function Layout(width)
         -- etiquetas bajo el título, una tras otra; la que no quepa pasa a la línea siguiente
         local across, line = 0, 0
         local space = width - SIDE - 12
+        -- el grupo va a la derecha: en la primera línea de etiquetas o, en las tarjetas, en la última de texto
+        local group = PaintMates(b.Mates, b.mates)
+        b.Mates:ClearAllPoints()
+        if item.goal then b.Mates:SetPoint("BOTTOMRIGHT", -6, 4) else b.Mates:SetPoint("TOPRIGHT", -6, -height - 2) end
+        local function Room() return space - across - (line == 0 and not item.goal and group or 0) end
         for _, tag in ipairs({ { b.LevelBack, b.Level }, { b.LeadBack, b.Lead }, { b.EliteBack, b.Elite },
                                { b.EitherBack, b.Either }, { b.MissingBack, b.Missing } }) do
             if tag[1]:IsShown() then
                 local size = tag[2]:GetStringWidth() + 10
-                if across > 0 and across + size > space then across, line = 0, line + 1 end
+                if across > 0 and size > Room() then across, line = 0, line + 1 end
                 tag[1]:SetSize(size, 15)
                 tag[1]:ClearAllPoints()
                 tag[1]:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", across, -3 - 18 * line)
@@ -1114,7 +1187,7 @@ local function Layout(width)
         end
         -- detrás de las etiquetas, la cadena, lo que falta y a cuál sigue o abre; si no cabe, en otra línea
         local function Put(region, size)
-            if across > 0 and across + size > space then across, line = 0, line + 1 end
+            if across > 0 and size > Room() then across, line = 0, line + 1 end
             region:SetSize(size, 15)
             region:ClearAllPoints()
             region:SetPoint("TOPLEFT", b.Title, "BOTTOMLEFT", across, -3 - 18 * line)
@@ -1124,20 +1197,20 @@ local function Layout(width)
         b.Chain:Hide()
         b.Stages:Hide()
         if b.chain then
-            local room = space - across
+            local room = Room()
             local size = PaintChain(b.Chain, b.chain, room >= 60 and room or space)
             if size then Put(b.Chain, size) end
         end
         if item.goal and not b.chain then Put(b.Stages, PaintStages(b.Stages, item.goal)) end
         if b.Hint:IsShown() then
             b.Hint:SetWidth(0)
-            local room = space - across
+            local room = Room()
             Put(b.Hint, math.min(b.Hint:GetStringWidth() + 2, room >= 90 and room or space))
         end
-        if across > 0 then height = height + 18 * (line + 1) end
+        if across > 0 or group > 0 and not item.goal then height = height + 18 * (line + 1) end
         local sub = b.Sub:GetText()
         if sub and sub ~= "" then
-            b.Sub:SetWidth(width - SIDE - 12)
+            b.Sub:SetWidth(space - (item.goal and group or 0))
             b.Sub:ClearAllPoints()
             b.Sub:SetPoint("TOPLEFT", SIDE + 6, -height - 3)
             height = height + 3 + b.Sub:GetStringHeight()
@@ -1209,7 +1282,8 @@ local function Draw()
     for i, item in ipairs(shown) do
         local step, goal = item.step, item.goal
         local b, now = GetRow(i), i == 1
-        b.step = step
+        b.step, b.goal = step, goal
+        b.mates = Group.Row(goal or step.tasks[1].quest, data.id)
         b.color = now and PARCHMENT or PARCHMENT_LATER
         b.Fill:SetVertexColor(b.color[1], b.color[2], b.color[3])
         local side = now and GREEN or step.elite and RED or BACK -- en verde, al que vas
@@ -1285,6 +1359,19 @@ local function Draw()
 end
 Float.Draw = Draw
 
+-- Ha cambiado algo de un compañero. Si tienes el ratón encima, espera a que lo quites.
+local redrawing = false
+function Float.GroupChanged()
+    if redrawing or not (win and win:IsShown()) then return end
+    redrawing = true
+    C_Timer.After(0.5, function()
+        redrawing = false
+        if not (win:IsShown() and data and #steps > 0) then return end
+        if win:IsMouseOver() then Float.GroupChanged() return end
+        Draw()
+    end)
+end
+
 local function Apply(list)
     order = {}
     for i, task in ipairs(list) do order[i] = task.key end
@@ -1324,6 +1411,7 @@ function Float.Refresh()
     local old, new = data, Route.Build(id)
     progress = Route.Progress(new)
     UpdateQuests(id)
+    ns.Ready.Check(id)
     note = LevelNote(id)
     local missing = Travel.MissingFlights()
     if missing then
@@ -1352,6 +1440,11 @@ function Float.Refresh()
             and #before.spots == #task.spots
     end
     data = new
+    if Group.Active() then
+        local quests = {}
+        for _, task in pairs(new.tasks) do quests[#quests + 1] = task.quest end
+        Group.Want(quests, id)
+    end
     if #kept > 0 then
         Apply(kept)
     elseif #steps == 0 then
@@ -1477,7 +1570,7 @@ end
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE",
                      "PLAYER_LEVEL_UP", "UPDATE_FACTION", "SKILL_LINES_CHANGED", "QUEST_DATA_LOAD_RESULT",
-                     "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD" }) do
+                     "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED" }) do
     pcall(ev.RegisterEvent, ev, e) -- algunos eventos pueden no existir en este cliente
 end
 ev:SetScript("OnEvent", function(_, event, a, b)
@@ -1487,6 +1580,7 @@ ev:SetScript("OnEvent", function(_, event, a, b)
         if DB().float then Float.Show(DB().floatDungeon) end
     elseif ns.ready then
         if event == "QUEST_ACCEPTED" and win and win:IsShown() then OnAccepted(a, b) end
+        if event == "BAG_UPDATE_DELAYED" and not (win and win:IsShown() and ns.GuideActive()) then return end
         ScheduleRefresh()
     end
 end)

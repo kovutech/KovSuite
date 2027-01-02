@@ -10,7 +10,7 @@ desactivar por separado en la lista de addons del juego. Todos dependen de
 
 | Módulo | Descripción |
 |---|---|
-| KovSuite_Core | Núcleo compartido: configuración guardada, registro de módulos, comando `/kov` |
+| KovSuite_Core | Núcleo compartido: configuración guardada, registro de módulos, ventana con las novedades de cada versión (`/kov novedades`), aviso de los addons que faltan (`/kov addons`), comando `/kov` |
 | KovSuite_QuestHighlight | Resalta en las bolsas los objetos de misión (pendiente / completo). Comandos `/kqh`, `/kqi`. Compatible con Baganator |
 | KovSuite_QuestPlates | Icono de misión con el progreso ("4/6") a la derecha de la placa de las unidades relacionadas con tus misiones: espada si hay que matarlas, saco si hay que conseguir un objeto. Panel de configuración con arrastrar y soltar (`/kqp config`). Botón en el minimapa y comando `/kqp` |
 | KovSuite_AuctionGSI | Columnas "GSI" (mejora frente a lo equipado) y "Ratio" (GSI por oro) ordenables en la casa de subastas, calculadas al pulsar "Comparar". Busca lo mejor que puedes llevar, con un oro máximo opcional y solo de los tipos de equipo que elijas, y permite comprar el objeto elegido. **Requiere GearSetImprover.** Botón en el minimapa y comando `/kag` |

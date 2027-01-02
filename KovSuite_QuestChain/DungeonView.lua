@@ -70,6 +70,7 @@ local function SetArt(holder, id, width, height)
         holder.ArtIcon:SetTexture(ICONS .. FALLBACK_ICON)
     end
 end
+ns.SetArt = SetArt
 
 ---------------------------------------------------------------------
 -- Pantalla 1: elegir mazmorra
